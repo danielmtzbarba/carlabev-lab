@@ -39,10 +39,4 @@ sleep $sleep_time
 # Run the Optuna Tuner Phase 1 using uv
 srun uv run python -m src.tuning.optuna_tuner \
     --exp-id 26 \
-    --phase 1 \
-    --n-trials-phase-1 100 \
-    --timesteps-phase-1 1000000 \
-    --save-every-phase-1 25 \
-    --eval-episodes 30 \
-    --eval-final-episodes 100 \
-    --top-k-phase-1 10
+    --phase 1
