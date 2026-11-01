@@ -1,14 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=carlabev_med_fov_1m
-#SBATCH --output=/data/horse/ws/dama898h-carlabev/results/logs/medium_fov_anchor_1m_%A_%a.out
-#SBATCH --error=/data/horse/ws/dama898h-carlabev/results/logs/medium_fov_anchor_1m_%A_%a.err
+#SBATCH --output=medium_fov_anchor_1m_%A_%a.out
+#SBATCH --error=medium_fov_anchor_1m_%A_%a.err
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=14
 #SBATCH --gres=gpu:1
 #SBATCH --time=04:00:00
 #SBATCH --array=1-20
-#SBATCH -L horse
 
 # 1M-step medium-difficulty FOV-anchor ablation:
 #   PPO_NAVIGATION_MEDIUM_FOV_ANCHOR

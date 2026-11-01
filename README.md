@@ -38,17 +38,16 @@ By natively combining **Stable Baselines3** with high-performance hyperparameter
 ## 🚀 Getting Started
 
 ### Prerequisites
-CarlaBEV-Lab now resolves `CarlaBEV` from the local sibling checkout declared in
-`pyproject.toml`:
+CarlaBEV is bundled under `vendor/carlabev-env/` as a fixed snapshot of its
+`alignerr` branch. uv installs this local dependency without editable mode;
+no sibling checkout or simulator clone is required. The source commit and
+per-file checksums are recorded in `vendor/carlabev-env.snapshot.json`.
 
-- `../../driverless/carlabev-env`
-
-That keeps the lab pinned to the current env workspace during active
-co-development. After pulling env changes, rerun:
-
-```bash
-uv sync
-```
+For this maintenance task, **do not modify the bundled simulator**, including
+its source, tests, assets, settings, or packaging. Make integration fixes in
+the lab. If a simulator defect blocks the task, report it with a reproduction
+and request a separate dependency update rather than changing the snapshot.
+See [the dependency snapshot notes](vendor/README.md).
 
 ### Installation
 
@@ -59,11 +58,11 @@ uv sync
 
 ### HPC Storage Layout
 
-For the TU Dresden setup discussed in this repo, the recommended split is:
+For a cluster deployment, use separate code and artifact directories:
 
-- code and `.venv`: `/home/h6/dama898h/carlabev-lab`
-- active artifacts: `/data/horse/ws/dama898h-carlabev`
-- optional long-term archive later: a separate `walrus` workspace
+- code and `.venv`: `/path/to/carlabev-lab`
+- active artifacts: `/path/to/artifacts`
+- optional long-term archive: a separate archive directory
 
 The Python runtime now resolves heavy artifact roots centrally:
 
@@ -71,20 +70,19 @@ The Python runtime now resolves heavy artifact roots centrally:
 - `results/` -> `${CARLABEV_RESULTS_ROOT}` or `${CARLABEV_ARTIFACT_ROOT}/results`
 - `datasets/` -> `${CARLABEV_DATASETS_ROOT}` or `${CARLABEV_ARTIFACT_ROOT}/datasets`
 
-If none of those environment variables are set, the repo auto-detects
-`/data/horse/ws/$USER-carlabev` when it exists; otherwise it falls back to local
-relative paths for non-HPC development.
+If none of those environment variables are set, artifacts use local relative
+paths. Set an explicit root to use shared cluster storage.
 
-For your current cluster setup, exporting this once is the clearest option:
+Set this to an existing writable storage location for your cluster:
 
 ```bash
-export CARLABEV_ARTIFACT_ROOT=/data/horse/ws/dama898h-carlabev
+export CARLABEV_ARTIFACT_ROOT=/path/to/artifacts
 ```
 
 Suggested workspace tree:
 
 ```text
-/data/horse/ws/dama898h-carlabev/
+/path/to/artifacts/
   datasets/
     world_model/
   runs/
@@ -103,13 +101,23 @@ Separation of responsibilities:
 - `results/`: cross-run artifacts such as Slurm logs, Optuna databases/exports, diagnostics, and reports
 - `datasets/`: reusable collected data such as world-model shards
 
-The Slurm scripts now mirror that split by writing:
+The Slurm scripts use the configured artifact root for runs and datasets.
+Scheduler stdout/stderr default to files in the submission directory. To place
+them under the artifact root, create the log directory before submitting and
+pass explicit paths to `sbatch` (scheduler directives do not expand shell variables):
 
-- Slurm stdout/stderr to `/data/horse/ws/dama898h-carlabev/results/logs/`
-- Python run artifacts to `/data/horse/ws/dama898h-carlabev/runs/`
-- collected datasets to `/data/horse/ws/dama898h-carlabev/datasets/`
+```bash
+mkdir -p "$CARLABEV_ARTIFACT_ROOT/results/logs"
+sbatch --output="$CARLABEV_ARTIFACT_ROOT/results/logs/job_%j.out" \
+  --error="$CARLABEV_ARTIFACT_ROOT/results/logs/job_%j.err" \
+  infra/slurm/world_model_benchmark.sh
+```
 
-Right now the lab tracks the `main` branch of `carlabev-env`. Once you create a release tag such as `v0.1.0`, switch `[tool.uv.sources].CarlaBEV` from `branch = "main"` to `tag = "v0.1.0"` and run `uv sync` again for a reproducible pinned release.
+Supply any site-specific account, partition, or storage-license options at
+submission time. All `/path/to/...` examples are placeholders to replace locally.
+
+The bundled simulator revision is fixed by the snapshot manifest. Updating it is
+a separate maintenance operation outside this task.
 
 ### Base Training & Evaluation
 

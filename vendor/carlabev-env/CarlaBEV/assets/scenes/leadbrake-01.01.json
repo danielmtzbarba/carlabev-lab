@@ -1,0 +1,194 @@
+{
+    "version": 2,
+    "type": "authored_scene",
+    "scene_id": "leadbrake-01.01",
+    "scenario_id": "lead_brake",
+    "level": 1,
+    "anchor": {
+        "x": 193,
+        "y": 903
+    },
+    "parameters": {
+        "ego_speed": 12.0,
+        "lead_gap": 7.5,
+        "lead_speed": 12.0,
+        "brake_delay": 2.5,
+        "brake_strength": 4.0,
+        "left_speed": 14.0,
+        "rear_gap": 5.0,
+        "rear_speed": 10.0,
+        "rear_brake_delay": 3.0
+    },
+    "actors": [
+        {
+            "type": "agent",
+            "role": "ego",
+            "start": {
+                "x": 190,
+                "y": 928
+            },
+            "goal": {
+                "x": 192,
+                "y": 785
+            },
+            "rx": [
+                190,
+                190,
+                190,
+                190,
+                190,
+                191,
+                191,
+                191,
+                191,
+                191,
+                191,
+                191,
+                191,
+                192,
+                192,
+                192,
+                192,
+                192
+            ],
+            "ry": [
+                928,
+                920,
+                911,
+                903,
+                894,
+                886,
+                878,
+                869,
+                861,
+                852,
+                844,
+                835,
+                827,
+                819,
+                810,
+                802,
+                793,
+                785
+            ],
+            "speed": 12.0,
+            "initial_speed": 12.0,
+            "cruise_speed": 12.0,
+            "signal_state": "red",
+            "behavior": {
+                "type": "none",
+                "params": {}
+            },
+            "waypoints": [
+                [
+                    190,
+                    928
+                ],
+                [
+                    192,
+                    785
+                ]
+            ],
+            "variation": {
+                "enabled": true,
+                "seed_offset": 1,
+                "speed": {
+                    "mode": "uniform",
+                    "low": 11.0,
+                    "high": 13.0
+                },
+                "waypoint_jitter_px": 1.0,
+                "constraints": {
+                    "lock_endpoints": true
+                }
+            }
+        },
+        {
+            "type": "vehicle",
+            "role": "vehicle",
+            "start": {
+                "x": 190,
+                "y": 891
+            },
+            "goal": {
+                "x": 190,
+                "y": 850
+            },
+            "rx": [
+                190,
+                190,
+                190,
+                190,
+                190,
+                190
+            ],
+            "ry": [
+                891,
+                883,
+                875,
+                866,
+                858,
+                850
+            ],
+            "speed": 10.0,
+            "initial_speed": 10.0,
+            "cruise_speed": 10.0,
+            "signal_state": "red",
+            "behavior": {
+                "type": "timed_brake",
+                "params": {
+                    "start_brake_t": 3.5,
+                    "decel_mps2": 1.0
+                }
+            },
+            "waypoints": [
+                [
+                    190,
+                    891
+                ],
+                [
+                    190,
+                    850
+                ]
+            ],
+            "variation": {
+                "enabled": true,
+                "seed_offset": 100,
+                "speed": {
+                    "mode": "uniform",
+                    "low": 8.5,
+                    "high": 11.5
+                },
+                "waypoint_jitter_px": 1.0,
+                "constraints": {
+                    "lock_endpoints": true
+                },
+                "behavior_params": {
+                    "start_brake_t": {
+                        "mode": "uniform",
+                        "low": 2.8,
+                        "high": 4.2
+                    },
+                    "decel_mps2": {
+                        "mode": "uniform",
+                        "low": 0.8,
+                        "high": 1.5
+                    }
+                }
+            }
+        }
+    ],
+    "variation": {
+        "enabled": true,
+        "default_seed": 1337,
+        "seed_mode": "scene_default",
+        "global": {
+            "waypoint_jitter_px": 1.0,
+            "speed_scale": {
+                "mode": "uniform",
+                "low": 0.98,
+                "high": 1.02
+            }
+        }
+    }
+}

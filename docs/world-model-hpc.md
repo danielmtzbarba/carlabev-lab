@@ -1,14 +1,14 @@
 # World Model HPC Workflow
 
 This page captures the practical workflow for running the LeWM proof of concept
-on the TU Dresden `horse` nodes.
+on a GPU cluster with shared storage and node-local temporary storage.
 
 ## Recommended storage split
 
 Use:
 
-- code and `.venv`: `/home/h6/dama898h/carlabev-lab`
-- persistent artifacts: `/data/horse/ws/dama898h-carlabev`
+- code and `.venv`: `/path/to/carlabev-lab`
+- persistent artifacts: `/path/to/artifacts`
 - node-local temporary data: `/tmp/$SLURM_JOB_ID`
 
 The repo resolves heavy artifact roots through:
@@ -21,7 +21,7 @@ The repo resolves heavy artifact roots through:
 Typical setup:
 
 ```bash
-export CARLABEV_ARTIFACT_ROOT=/data/horse/ws/dama898h-carlabev
+export CARLABEV_ARTIFACT_ROOT=/path/to/artifacts
 ```
 
 ## Staging datasets
@@ -31,7 +31,7 @@ training:
 
 ```bash
 uv run drl world-model stage \
-  --path /data/horse/ws/dama898h-carlabev/datasets/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2 \
+  --path /path/to/artifacts/datasets/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2 \
   --tmp-root /tmp/$SLURM_JOB_ID \
   --dest-name carlabev-world-model/seed_2
 ```
@@ -65,12 +65,12 @@ Why this matters:
 - repeated decompression became the main bottleneck
 - prepared shards trade more disk space for much faster repeated access
 
-If you want to prepare the cache in place on the `horse` workspace without
+If you want to prepare the cache in place on the `shared-storage` workspace without
 staging first, use:
 
 ```bash
 uv run drl world-model prepare-cache \
-  --path /data/horse/ws/dama898h-carlabev/datasets/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2
+  --path /path/to/artifacts/datasets/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2
 ```
 
 ## Sequence-window cache
@@ -128,7 +128,7 @@ runs/world_model/<run_name>/artifacts/loader_probe_results.{json,csv}
 
 We measured the practical question that matters most for the loader path:
 
-1. `horse + prepared shards`
+1. `shared-storage + prepared shards`
 2. `/tmp + prepared shards`
 
 Setup:
@@ -145,7 +145,7 @@ Setup:
 
 Measured results:
 
-- `horse + prepared shards`
+- `shared-storage + prepared shards`
   - `samples/s=18.63`
   - `first_batch=2.063s`
   - `measure_fetch=1714.361ms`
@@ -172,15 +172,15 @@ Takeaways:
 
 Conclusion:
 
-- prepared shards help, but they are not enough to make `horse` competitive for
+- prepared shards help, but they are not enough to make `shared-storage` competitive for
   repeated random-access training
 - staging to `/tmp/$SLURM_JOB_ID` remains the recommended workflow even after
-  the shard cache exists on `horse`
+  the shard cache exists on `shared-storage`
 
 To reproduce this comparison on a node, use:
 
 ```bash
-DATASET_PATH=/data/horse/ws/dama898h-carlabev/datasets/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2 \
+DATASET_PATH=/path/to/artifacts/datasets/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2 \
 DEST_NAME=carlabev-world-model/seed_2 \
 RUN_PREFIX=wm-storage-exp1-seed2 \
 BATCH_SIZES="32" \
@@ -257,7 +257,7 @@ Main conclusions:
 - `num_workers > 0` was unstable on the tested node and not needed
 - the biggest bottleneck was storage fetch time, not GPU memory
 - staging to `/tmp` remains materially better than reading prepared shards
-  directly from `horse`
+  directly from `shared-storage`
 
 ## Recommended smoke-training command
 
@@ -293,16 +293,16 @@ and the benchmark launcher:
 sbatch infra/slurm/world_model_benchmark.sh
 ```
 
-For a direct `horse` vs `/tmp` prepared-shard comparison, use:
+For a direct `shared-storage` vs `/tmp` prepared-shard comparison, use:
 
 ```bash
 sh infra/slurm/world_model_storage_ablation.sh
 ```
 
-The practical loop on `horse` is:
+The practical loop on `shared-storage` is:
 
 1. collect on workspace storage
-2. optionally prepare the shard cache in place on `horse`
+2. optionally prepare the shard cache in place on `shared-storage`
 3. stage to `/tmp/$SLURM_JOB_ID`
 4. run `probe-loader`
 5. run `benchmark`

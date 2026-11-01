@@ -1,0 +1,34 @@
+import os
+from .base_logger import BaseLogger
+
+
+def create_loggers(cfg):
+    """
+    Create unified SimLogger + TrainLogger that share the same SummaryWriter
+    and timestamped experiment directory.
+
+    Parameters
+    ----------
+    cfg : Namespace or config object
+        Must contain at least:
+            - cfg.exp_name
+            - cfg.logging.enabled
+            - cfg.logging.dir (optional, default 'runs')
+
+    Returns
+    -------
+    sim_logger : SimLogger
+    train_logger : TrainLogger
+    """
+
+    # Determine experiment folder
+    log_root = getattr(cfg.logging, "dir", "runs")
+    exp_name = getattr(cfg, "exp_name", "default")
+    exp_dir = os.path.join(log_root, f"{exp_name}")
+    os.makedirs(exp_dir, exist_ok=True)
+
+    # Initialize base logger first (shared writer + folder)
+    base_logger = BaseLogger(exp_name=exp_name, log_dir=log_root, enabled=True)
+    base_logger.log_dir = exp_dir  # ensure correct directory name
+
+    return base_logger

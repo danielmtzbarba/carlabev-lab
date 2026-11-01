@@ -9,12 +9,12 @@ from src.world_model.run_paths import WorldModelRunPaths
 
 @pytest.mark.unit
 def test_storage_paths_use_explicit_artifact_root(monkeypatch, tmp_path):
-    monkeypatch.setenv("CARLABEV_ARTIFACT_ROOT", str(tmp_path / "horse"))
+    monkeypatch.setenv("CARLABEV_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
 
-    assert storage_paths.runs_root() == tmp_path / "horse" / "runs"
-    assert storage_paths.results_root() == tmp_path / "horse" / "results"
-    assert storage_paths.datasets_root() == tmp_path / "horse" / "datasets"
-    assert storage_paths.resolve_artifact_path("runs/demo").as_posix().endswith("/horse/runs/demo")
+    assert storage_paths.runs_root() == tmp_path / "artifacts" / "runs"
+    assert storage_paths.results_root() == tmp_path / "artifacts" / "results"
+    assert storage_paths.datasets_root() == tmp_path / "artifacts" / "datasets"
+    assert storage_paths.resolve_artifact_path("runs/demo").as_posix().endswith("/artifacts/runs/demo")
 
 
 @pytest.mark.unit

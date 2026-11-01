@@ -1,0 +1,15 @@
+CarlaBEV-Lab
+Copyright 2024-2026 CarlaBEV-Lab contributors
+
+Original project software and documentation are provided under the
+Apache License, Version 2.0. See LICENSE.md.
+
+Third-party code, dependencies, and derived assets retain their applicable
+upstream terms. This notice does not replace or amend those terms.
+The root license does not establish the provenance of individual assets.
+
+Bundled simulator
+-----------------
+CarlaBEV is included in vendor/carlabev-env. Its LICENSE.md, NOTICE,
+LICENSES directory, and asset notices retain the applicable upstream terms.
+Source revision and checksums: vendor/carlabev-env.snapshot.json.

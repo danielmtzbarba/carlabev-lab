@@ -175,7 +175,7 @@ def test_ensure_tmp_prepared_dataset_caches_builds_missing_cache(monkeypatch):
     monkeypatch.setattr(train_mod, "has_complete_prepared_shard_cache", lambda _path: False)
     monkeypatch.setattr(train_mod, "prepare_dataset_shard_cache", lambda path: calls.append(path))
 
-    train_mod._ensure_tmp_prepared_dataset_caches(["/tmp/demo", "/data/horse/ws/demo"])
+    train_mod._ensure_tmp_prepared_dataset_caches(["/tmp/demo", "/data/shared/demo"])
 
     assert calls == ["/tmp/demo"]
 

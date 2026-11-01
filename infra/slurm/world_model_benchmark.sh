@@ -1,13 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=wm_bench
-#SBATCH --output=/data/horse/ws/dama898h-carlabev/results/logs/world_model_benchmark_%j.out
-#SBATCH --error=/data/horse/ws/dama898h-carlabev/results/logs/world_model_benchmark_%j.err
+#SBATCH --output=world_model_benchmark_%j.out
+#SBATCH --error=world_model_benchmark_%j.err
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
 #SBATCH --gres=gpu:1
 #SBATCH --time=02:00:00
-#SBATCH -L horse
 
 set -euo pipefail
 
@@ -34,7 +33,7 @@ LOCAL_JOB_ROOT="${JOB_TMP_ROOT%/}/${SLURM_JOB_ID:-manual}_${RUN_NAME}"
 LOCAL_DATASET_ROOT="${LOCAL_JOB_ROOT}/dataset"
 FINAL_RUN_DIR="${CARLABEV_RUNS_ROOT}/world_model/${RUN_NAME}"
 
-echo "World-model benchmark (horse workspace-aware)"
+echo "World-model benchmark (shared storage-aware)"
 echo "  host=$(hostname)"
 echo "  repo_root=${REPO_ROOT}"
 echo "  artifact_root=${CARLABEV_ARTIFACT_ROOT}"
@@ -73,7 +72,7 @@ uv run drl world-model benchmark \
 set +x
 
 if [[ "${SYNC_RESULTS_BACK}" == "true" ]]; then
-    echo "Results stay on horse under ${FINAL_RUN_DIR}"
+    echo "Results stay on shared storage under ${FINAL_RUN_DIR}"
     echo "Benchmark log: ${FINAL_RUN_DIR}/benchmark.log"
     echo "Slurm logs: ${CARLABEV_RESULTS_ROOT}/logs"
 fi

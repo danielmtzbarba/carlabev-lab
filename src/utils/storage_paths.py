@@ -11,23 +11,10 @@ def _env_path(name: str) -> Path | None:
     return Path(value).expanduser()
 
 
-def _default_workspace_root() -> Path | None:
-    user = os.environ.get("USER")
-    if not user:
-        return None
-    candidate = Path("/data/horse/ws") / f"{user}-carlabev"
-    if candidate.exists():
-        return candidate
-    return None
-
-
 def artifact_root() -> Path:
     explicit = _env_path("CARLABEV_ARTIFACT_ROOT")
     if explicit is not None:
         return explicit
-    workspace = _default_workspace_root()
-    if workspace is not None:
-        return workspace
     return Path(".")
 
 

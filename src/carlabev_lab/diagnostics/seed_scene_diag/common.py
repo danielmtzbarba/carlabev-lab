@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import os
 import sys
 from dataclasses import asdict, dataclass
@@ -17,14 +18,16 @@ def add_carlabev_repo_to_path() -> Path:
     if env_repo:
         candidate_paths.append(Path(env_repo).expanduser())
 
-    lab_repo = Path(__file__).resolve().parents[2]
+    lab_repo = Path(__file__).resolve().parents[4]
     candidate_paths.extend(
         [
-            lab_repo.with_name("carlabev-env"),
-            Path("/home/danielmtz/Projects/carlabev-env"),
-            Path("/Users/danielmtz/Data/projects/driverless/carlabev-env"),
+            lab_repo / "vendor" / "carlabev-env",
         ]
     )
+
+    package_spec = importlib.util.find_spec("CarlaBEV")
+    if package_spec is not None and package_spec.origin is not None:
+        candidate_paths.append(Path(package_spec.origin).resolve().parent.parent)
 
     for repo_root in candidate_paths:
         if (repo_root / "CarlaBEV").exists():

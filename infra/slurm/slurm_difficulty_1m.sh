@@ -1,14 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=carlabev_difficulty_1m
-#SBATCH --output=/data/horse/ws/dama898h-carlabev/results/logs/difficulty_1m_%A_%a.out
-#SBATCH --error=/data/horse/ws/dama898h-carlabev/results/logs/difficulty_1m_%A_%a.err
+#SBATCH --output=difficulty_1m_%A_%a.out
+#SBATCH --error=difficulty_1m_%A_%a.err
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=14
 #SBATCH --gres=gpu:1
 #SBATCH --time=04:00:00
 #SBATCH --array=1-40
-#SBATCH -L horse
 
 # Run artifacts now land under:
 #   runs/PPO_NAVIGATION_DIFFICULTY/exp_<exp_id>/trial_<trial>/seed_<seed>/

@@ -8,7 +8,7 @@ fi
 
 source "${SLURM_SUBMIT_DIR:-$(pwd)}/infra/slurm/common_storage.sh"
 
-DATASET_PATH="${DATASET_PATH:-/data/horse/ws/dama898h-carlabev/datasets/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2}"
+DATASET_PATH="${DATASET_PATH:-${CARLABEV_DATASETS_ROOT}/world_model/lewm-ppo-difficulty-hpc/PPO_NAVIGATION_DIFFICULTY/exp_1/train/seed_2}"
 DEST_NAME="${DEST_NAME:-carlabev-world-model/seed_2}"
 RUN_PREFIX="${RUN_PREFIX:-wm-storage-ablation}"
 BATCH_SIZES=(${BATCH_SIZES:-32})
@@ -39,7 +39,7 @@ echo "  measure_batches=${MEASURE_BATCHES}"
 echo "  device=${DEVICE}"
 
 echo
-echo "[1/3] Preparing shard cache on horse dataset"
+echo "[1/3] Preparing shard cache on shared storage dataset"
 uv run drl world-model prepare-cache \
   --path "${DATASET_PATH}"
 
@@ -51,9 +51,9 @@ uv run drl world-model stage \
   --dest-name "${DEST_NAME}"
 
 echo
-echo "[3/3] Running loader probe on horse + prepared shards"
+echo "[3/3] Running loader probe on shared storage + prepared shards"
 uv run drl world-model probe-loader \
-  --run-name "${RUN_PREFIX}-horse-prepared" \
+  --run-name "${RUN_PREFIX}-shared-prepared" \
   --data.dataset-paths "${DATASET_PATH}" \
   --batch-sizes "${BATCH_SIZES[@]}" \
   --chunk-lengths "${CHUNK_LENGTHS[@]}" \
@@ -84,5 +84,5 @@ uv run drl world-model probe-loader \
 
 echo
 echo "Compare these result files:"
-echo "  ${CARLABEV_RUNS_ROOT}/world_model/${RUN_PREFIX}-horse-prepared/artifacts/loader_probe_results.json"
+echo "  ${CARLABEV_RUNS_ROOT}/world_model/${RUN_PREFIX}-shared-prepared/artifacts/loader_probe_results.json"
 echo "  ${CARLABEV_RUNS_ROOT}/world_model/${RUN_PREFIX}-tmp-prepared/artifacts/loader_probe_results.json"

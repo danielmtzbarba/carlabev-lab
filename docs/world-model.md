@@ -230,7 +230,7 @@ world-model checkpoint without resuming training.
 
 ```bash
 uv run drl world-model eval-checkpoint \
-  --checkpoint-path /data/horse/ws/dama898h-carlabev/runs/world_model/lewm-train-ppo-5epochs/checkpoints/world_model_best.pt \
+  --checkpoint-path /path/to/artifacts/runs/world_model/lewm-train-ppo-5epochs/checkpoints/world_model_best.pt \
   --dataset-paths /tmp/$SLURM_JOB_ID/carlabev-world-model/seed_2 \
   --device cuda \
   --batch-size 32
@@ -240,7 +240,7 @@ Include the train split too when you want a direct train/val comparison:
 
 ```bash
 uv run drl world-model eval-checkpoint \
-  --checkpoint-path /data/horse/ws/dama898h-carlabev/runs/world_model/lewm-train-ppo-5epochs/checkpoints/world_model_best.pt \
+  --checkpoint-path /path/to/artifacts/runs/world_model/lewm-train-ppo-5epochs/checkpoints/world_model_best.pt \
   --dataset-paths /tmp/$SLURM_JOB_ID/carlabev-world-model/seed_2 \
   --device cuda \
   --batch-size 32 \
