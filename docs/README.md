@@ -1,53 +1,14 @@
-# Medium Scene Visual Assets
+# Observation gallery
 
-These assets were generated from a representative `rt_medium_v1` simulator scene with visible vehicles. They are intended to support the medium-difficulty report set:
+These figures show a representative medium difficulty Town01 scene and several ways to present it to a PPO policy.
 
-- [difficulty temporal fusion report](/home/danielmtz/Projects/carlabev-lab/results/reports/ppo_navigation_difficulty_temporal_fusion.md)
-- [medium temporal fusion report](/home/danielmtz/Projects/carlabev-lab/results/reports/ppo_navigation_medium_temporal_fusion.md)
-- [medium FOV anchor report](/home/danielmtz/Projects/carlabev-lab/results/reports/ppo_navigation_medium_fov_anchor.md)
+| Figure | What it shows |
+| --- | --- |
+| [Representative RGB frame](medium_scene_representative_rgb.png) | The bird’s-eye view of the scene. |
+| [Semantic channels](medium_scene_semantic_modes.png) | How observation modes encode road, traffic, and route information. |
+| [Field of view anchors](medium_scene_anchor_modes.png) | Centered and forward-looking framing for the same scene. |
+| [Temporal fusion](medium_scene_temporal_fusion_modes.png) | How observation modes combine information from successive frames. |
 
-## Overview Figures
+The individual exports are grouped by [RGB frame](representative_rgb/), [semantic mode](semantic_modes/), [anchor](anchor_modes/), and [temporal fusion mode](temporal_fusion/).
 
-- [medium_scene_representative_rgb.png](/home/danielmtz/Projects/carlabev-lab/docs/medium_scene_representative_rgb.png)
-- [medium_scene_semantic_modes.png](/home/danielmtz/Projects/carlabev-lab/docs/medium_scene_semantic_modes.png)
-- [medium_scene_anchor_modes.png](/home/danielmtz/Projects/carlabev-lab/docs/medium_scene_anchor_modes.png)
-- [medium_scene_temporal_fusion_modes.png](/home/danielmtz/Projects/carlabev-lab/docs/medium_scene_temporal_fusion_modes.png)
-
-## Per-Mode Directories
-
-- [representative_rgb](/home/danielmtz/Projects/carlabev-lab/docs/representative_rgb)
-  - current RGB frame only
-- [semantic_modes](/home/danielmtz/Projects/carlabev-lab/docs/semantic_modes)
-  - raw RGB and each semantic mask mode exported channel-by-channel
-- [anchor_modes](/home/danielmtz/Projects/carlabev-lab/docs/anchor_modes)
-  - `center` and `lookahead_75` frames on the same seeded world state
-  - after the env render-padding fix, anchor changes affect framing only, not spawn
-- [temporal_fusion](/home/danielmtz/Projects/carlabev-lab/docs/temporal_fusion)
-  - `rgb_history`
-  - `current_stack`
-  - `vehicle_temporal`
-  - `vehicle_weighted`
-
-## Regeneration
-
-Regenerate all assets with:
-
-```bash
-uv run drl results medium-report
-```
-
-## Study Artifact Layout
-
-Study runs referenced by the reports now resolve through the short scaffold:
-
-```text
-runs/<study_id>/exp_<exp_id>/trial_<trial_id>/seed_<seed>/
-```
-
-with study-local outputs under:
-
-- `checkpoints/`
-- `eval/`
-- `videos/train/`
-- `videos/eval/intermediate/`
-- `videos/eval/final/`
+See the [project README](../README.md) for setup and study commands.

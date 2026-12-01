@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import statistics
 
 import optuna
@@ -10,12 +11,13 @@ from rich.console import Console
 from rich.table import Table
 import tyro
 
-from src.config.experiment_loader import get_study_db_path, get_study_name
+from .study_source import load_report_study
 
 
 @dataclass
 class Args:
-    study_id: str = "PPO_NAVIGATION"
+    study_id: str | None = None
+    archive_db: Path | None = None
     top_k: int = 5
 
 
@@ -45,11 +47,7 @@ def main() -> None:
     args = tyro.cli(Args)
     console = Console()
 
-    storage_name = f"sqlite:///{get_study_db_path(args.study_id)}"
-    study = optuna.load_study(
-        study_name=get_study_name(args.study_id),
-        storage=storage_name,
-    )
+    study, study_id = load_report_study(args.study_id, args.archive_db)
 
     grouped: dict[int, list[optuna.trial.FrozenTrial]] = defaultdict(list)
     for trial in study.trials:
@@ -161,7 +159,7 @@ def main() -> None:
     selected = rows[: args.top_k]
 
     table = Table(
-        title=f"Top {len(selected)} Experiments by Seed-Averaged Score for {args.study_id}",
+        title=f"Top {len(selected)} Experiments by Seed-Averaged Score for {study_id}",
         show_header=True,
         header_style="bold cyan",
     )
@@ -187,7 +185,7 @@ def main() -> None:
     table.add_column("Trials", justify="left")
 
     if not selected:
-        console.print(f"[yellow]No completed trials found for study_id={args.study_id}.[/yellow]")
+        console.print(f"[yellow]No completed trials found for study_id={study_id}.[/yellow]")
         return
 
     for rank, row in enumerate(selected, start=1):
@@ -218,7 +216,7 @@ def main() -> None:
     console.print_json(
         json.dumps(
             {
-                "study_id": args.study_id,
+                "study_id": study_id,
                 "top_k": args.top_k,
                 "completed_experiment_count": len(rows),
                 "displayed_exp_ids": [row["exp_id"] for row in selected],

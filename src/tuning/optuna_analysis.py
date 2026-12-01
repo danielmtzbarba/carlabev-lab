@@ -1,4 +1,7 @@
 import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 import tyro
 import optuna
 import optuna.visualization as vis
@@ -7,6 +10,7 @@ import plotly.graph_objects as go
 from dataclasses import dataclass
 from typing import Optional
 
+from src.carlabev_lab.reporting.study_source import archive_sqlite_uri, load_archived_study
 from src.config.experiment_loader import get_study_db_path, get_study_name
 from src.tuning.engine import stage_sort_key, stage_title, trial_stage_name
 
@@ -441,7 +445,8 @@ def plot_time_to_reach(top_trials, phase: str, plot_dir: str, db_conn, show: boo
 
 @dataclass
 class AnalyzeArgs:
-    study_id:   str           = "PPO_NAVIGATION"
+    study_id:   Optional[str] = None
+    archive_db: Optional[Path] = None
     exp_id:     Optional[int] = None
     stage:      Optional[str] = None
     top_k:      int           = 5
@@ -599,29 +604,32 @@ def generate_dashboard(save_dir: str, db_name: str, phases: list[str]) -> None:
 
 def main():
     args = tyro.cli(AnalyzeArgs)
-    study_name = get_study_name(args.study_id)
-    db_path = get_study_db_path(args.study_id)
-    db_name = os.path.splitext(os.path.basename(db_path))[0]
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    if args.archive_db is not None:
+        db_path = args.archive_db
+        db_uri = archive_sqlite_uri(db_path)
+        study = load_archived_study(db_uri, args.study_id)
+        db_conn = sqlite3.connect(db_uri, uri=True)
+    else:
+        study_id = args.study_id or "PPO_NAVIGATION"
+        db_path = Path(get_study_db_path(study_id))
+        if not db_path.exists():
+            print(f"Database {db_path} does not exist!")
+            return
+        study = optuna.load_study(
+            study_name=get_study_name(study_id), storage=f"sqlite:///{db_path}"
+        )
+        db_conn = sqlite3.connect(db_path)
+
+    db_name = db_path.stem
     if args.exp_id is not None:
         db_name = f"{db_name}_exp_{args.exp_id}"
+    print(f"Loading study: {study.study_name} from {db_path}")
+    with closing(db_conn):
+        analyze_study(args, study, db_name, db_conn)
 
-    storage_name = f"sqlite:///{db_path}"
 
-    if not os.path.exists(db_path):
-        print(f"Database {db_path} does not exist!")
-        return
-
-    import sqlite3
-    db_conn   = None
-    real_path = storage_name.replace("sqlite:///", "")
-    if os.path.exists(real_path):
-        db_conn = sqlite3.connect(real_path)
-
-    optuna.logging.set_verbosity(optuna.logging.WARNING)
-
-    print(f"Loading study: {study_name} from {storage_name}")
-    study = optuna.load_study(study_name=study_name, storage=storage_name)
-
+def analyze_study(args, study, db_name, db_conn):
     scoped_trials = [
         t
         for t in study.trials
@@ -744,8 +752,6 @@ def main():
     if phases:
         generate_dashboard(args.save_dir, db_name, list(phases))
 
-    if db_conn is not None:
-        db_conn.close()
 
 
 if __name__ == "__main__":

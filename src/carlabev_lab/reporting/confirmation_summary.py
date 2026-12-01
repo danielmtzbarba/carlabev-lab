@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 import json
+from pathlib import Path
 import statistics
 
 import optuna
@@ -10,12 +11,13 @@ from rich.console import Console
 from rich.table import Table
 import tyro
 
-from src.config.experiment_loader import get_study_db_path, get_study_name
+from .study_source import load_report_study
 
 
 @dataclass
 class Args:
-    study_id: str = "PPO_NAVIGATION_SEMANTIC_LOOKAHEAD"
+    study_id: str | None = None
+    archive_db: Path | None = None
     top_k: int = 4
     exp_ids: list[int] = field(default_factory=lambda: [3, 4, 5, 6])
 
@@ -39,10 +41,8 @@ def main() -> None:
     console = Console()
 
     requested_exp_ids = {int(exp_id) for exp_id in args.exp_ids}
-    storage_name = f"sqlite:///{get_study_db_path(args.study_id)}"
-    study = optuna.load_study(
-        study_name=get_study_name(args.study_id),
-        storage=storage_name,
+    study, study_id = load_report_study(
+        args.study_id, args.archive_db, default_study_id="PPO_NAVIGATION_SEMANTIC_LOOKAHEAD"
     )
 
     grouped: dict[int, list[optuna.trial.FrozenTrial]] = defaultdict(list)
@@ -110,7 +110,7 @@ def main() -> None:
     selected = rows[: args.top_k]
 
     table = Table(
-        title=f"Confirmation Summary for {args.study_id}",
+        title=f"Confirmation Summary for {study_id}",
         show_header=True,
         header_style="bold cyan",
     )
@@ -129,7 +129,7 @@ def main() -> None:
 
     if not selected:
         console.print(
-            f"[yellow]No completed confirmation trials found for study_id={args.study_id} "
+            f"[yellow]No completed confirmation trials found for study_id={study_id} "
             f"and exp_ids={sorted(requested_exp_ids)}.[/yellow]"
         )
         return
@@ -154,7 +154,7 @@ def main() -> None:
     console.print_json(
         json.dumps(
             {
-                "study_id": args.study_id,
+                "study_id": study_id,
                 "exp_ids": sorted(requested_exp_ids),
                 "top_k": args.top_k,
                 "displayed_exp_ids": [row["exp_id"] for row in selected],

@@ -2,18 +2,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 
 import optuna
 from rich.console import Console
 from rich.table import Table
 import tyro
 
-from src.config.experiment_loader import get_study_db_path, get_study_name
+from .study_source import load_report_study
 
 
 @dataclass
 class Args:
-    study_id: str = "PPO_NAVIGATION"
+    study_id: str | None = None
+    archive_db: Path | None = None
     top_k: int = 5
     exp_id: int | None = None
 
@@ -49,16 +51,12 @@ def main() -> None:
     args = tyro.cli(Args)
     console = Console()
 
-    storage_name = f"sqlite:///{get_study_db_path(args.study_id)}"
-    study = optuna.load_study(
-        study_name=get_study_name(args.study_id),
-        storage=storage_name,
-    )
+    study, study_id = load_report_study(args.study_id, args.archive_db)
 
     completed_trials = _scoped_completed_trials(study, args.exp_id)
     selected_trials = completed_trials[: args.top_k]
 
-    title = f"Top {len(selected_trials)} Results for {args.study_id}"
+    title = f"Top {len(selected_trials)} Results for {study_id}"
     if args.exp_id is not None:
         title += f" (exp_id={args.exp_id})"
 
@@ -78,7 +76,7 @@ def main() -> None:
     table.add_column("Mean Return", justify="right")
 
     if not selected_trials:
-        console.print(f"[yellow]No completed trials found for study_id={args.study_id}.[/yellow]")
+        console.print(f"[yellow]No completed trials found for study_id={study_id}.[/yellow]")
         return
 
     for rank, trial in enumerate(selected_trials, start=1):
@@ -102,7 +100,7 @@ def main() -> None:
     console.print(table)
 
     summary = {
-        "study_id": args.study_id,
+        "study_id": study_id,
         "exp_id": args.exp_id,
         "top_k": args.top_k,
         "completed_trial_count": len(completed_trials),

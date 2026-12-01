@@ -15,9 +15,11 @@ include = [
 
 [project]
 name = "carlabev-lab"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "PPO training, evaluation, and experiment tooling for the CarlaBEV driving simulator"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "carlabev==0.9.0",
