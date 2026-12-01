@@ -130,6 +130,24 @@ class FakeStepResult:
     info: dict
 
 
+@pytest.fixture
+def protocol_sampler():
+    class Sampler:
+        def initial_options(self, num_envs):
+            return self.next_options(np.ones(num_envs, dtype=bool))
+
+        def next_options(self, reset_mask, mean_return=None, curriculum_state=None):
+            return {"reset_mask": np.asarray(reset_mask, dtype=bool).copy()}
+
+        def initial_reset_seeds(self, num_envs):
+            return list(range(100, 100 + num_envs))
+
+        def next_reset_seeds(self, reset_mask):
+            return list(range(200, 200 + len(reset_mask)))
+
+    return Sampler()
+
+
 class FakeVectorEnv:
     def __init__(
         self,
@@ -150,6 +168,7 @@ class FakeVectorEnv:
         self.single_action_space = action_space or gym.spaces.Discrete(5)
         self._terminate_every = terminate_every
         self._step_count = 0
+        self.reset_calls = []
 
     def _obs(self) -> np.ndarray:
         fill = float(self._step_count % 255)
@@ -160,7 +179,8 @@ class FakeVectorEnv:
         )
 
     def reset(self, seed=None, options=None):
-        del seed, options
+        mask = (options or {}).get("reset_mask")
+        self.reset_calls.append((seed, list(mask) if mask is not None else None))
         self._step_count = 0
         return self._obs(), {}
 
