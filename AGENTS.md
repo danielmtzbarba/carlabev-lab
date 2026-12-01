@@ -122,7 +122,7 @@ Be cautious with these:
 
 Agents working in this repo should keep these in mind:
 
-1. The repo depends on a local editable `CarlaBEV` package path from `pyproject.toml`. The environment implementation is intentionally outside this repo.
+1. The repo uses the pinned PyPI release of `CarlaBEV` declared in `pyproject.toml` and resolved in `uv.lock`.
 2. `README.md` says `uv run python test.py`, but the repo only contains `test.sh`.
 3. `build_trainer()` dispatches by substring on algorithm name, while `build_agent()` dispatches mostly by substring on `exp_name`.
 4. `dqn.py` and `src/eval/dqn_eval.py` reference `src.evals` / `src.envs`, which are not present here.
@@ -180,7 +180,7 @@ If asked about logging/results:
 Setup:
 
 ```bash
-uv sync
+uv sync --locked
 ```
 
 Train one study experiment:
@@ -219,5 +219,4 @@ uv run python -m src.tuning.optuna_analysis --study-id PPO_NAVIGATION --exp-id 2
 Ask the user these questions before large structural changes:
 
 1. Is PPO the only maintained training path, or should DQN/SAC/MuZero be treated as supported too?
-2. Should this repo continue to depend on a sibling local `carlabev-env` checkout, or is packaging/install behavior changing?
-3. Are authored scenario JSONs considered stable public inputs, or should agents feel free to edit them during feature work?
+2. Are authored scenario JSONs considered stable public inputs, or should agents feel free to edit them during feature work?

@@ -26,12 +26,13 @@ from .common import (
     SpawnCluster,
     load_font,
     load_points_csv,
-    town_map_asset_path,
+    town_map_asset,
 )
 
 
 def _base_map(map_name: str, map_asset_size: int) -> Image.Image:
-    return Image.open(town_map_asset_path(map_name, map_asset_size)).convert("RGBA")
+    with town_map_asset(map_name, map_asset_size).open("rb") as asset, Image.open(asset) as image:
+        return image.convert("RGBA")
 
 
 def _heat_color(normalized: float) -> tuple[int, int, int, int]:

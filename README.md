@@ -38,16 +38,13 @@ By natively combining **Stable Baselines3** with high-performance hyperparameter
 ## 🚀 Getting Started
 
 ### Prerequisites
-CarlaBEV-Lab installs `CarlaBEV` from the GitHub source pinned in `pyproject.toml`, so local machine paths are no longer part of setup.
+Use Python 3.12 or newer and `uv`. The lockfile pins the [CarlaBEV 0.9.0 release](https://pypi.org/project/carlabev/0.9.0/), including the map assets used by the diagnostics.
 
 ### Installation
 
-1. Initialize and sync the training environment:
-    ```bash
-    uv sync
-    ```
-
-Right now the lab tracks the `main` branch of `carlabev-env`. Once you create a release tag such as `v0.1.0`, switch `[tool.uv.sources].CarlaBEV` from `branch = "main"` to `tag = "v0.1.0"` and run `uv sync` again for a reproducible pinned release.
+```bash
+uv sync --locked
+```
 
 ### Base Training & Evaluation
 
@@ -61,7 +58,7 @@ The packaged CLI is now the primary way to interact with the lab:
 uv run drl --help
 ```
 
-After `uv sync`, the installed entry point also lives at `.venv/bin/drl`, so you
+After `uv sync --locked`, the installed entry point also lives at `.venv/bin/drl`, so you
 can run it directly once the virtualenv is activated or `.venv/bin` is on your
 `PATH`.
 

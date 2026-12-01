@@ -20,7 +20,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "CarlaBEV",
+    "carlabev==0.9.0",
     "dotenv>=0.9.9",
     "moviepy>=2.2.1",
     "numpy>=2.3.1",
@@ -61,6 +61,3 @@ markers = [
     "slow: heavier training or evaluation smoke tests",
     "envdep: requires the CarlaBEV package/runtime contract",
 ]
-
-[tool.uv.sources]
-CarlaBEV = { git = "https://github.com/danielmtzbarba/carlabev-env.git", branch = "main" }

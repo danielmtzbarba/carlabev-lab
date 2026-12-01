@@ -1,42 +1,14 @@
 from __future__ import annotations
 
 import csv
-import os
-import sys
 from dataclasses import asdict, dataclass
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
 from PIL import ImageFont
 
-
-def add_carlabev_repo_to_path() -> Path:
-    candidate_paths = []
-
-    env_repo = os.environ.get("CARLABEV_REPO")
-    if env_repo:
-        candidate_paths.append(Path(env_repo).expanduser())
-
-    lab_repo = Path(__file__).resolve().parents[2]
-    candidate_paths.extend(
-        [
-            lab_repo.with_name("carlabev-env"),
-            Path("/home/danielmtz/Projects/carlabev-env"),
-            Path("/Users/danielmtz/Data/projects/driverless/carlabev-env"),
-        ]
-    )
-
-    for repo_root in candidate_paths:
-        if (repo_root / "CarlaBEV").exists():
-            if str(repo_root) not in sys.path:
-                sys.path.insert(0, str(repo_root))
-            return repo_root
-
-    checked = ", ".join(str(path) for path in candidate_paths)
-    raise FileNotFoundError(f"Could not locate carlabev-env repo. Checked: {checked}")
-
-
-CARLABEV_REPO = add_carlabev_repo_to_path()
 
 DIFFICULTY_LABELS = {
     "rt_no_traffic_v1": "No traffic",
@@ -112,8 +84,8 @@ class SpawnCluster:
     share: float
 
 
-def town_map_asset_path(map_name: str, size: int) -> Path:
-    return CARLABEV_REPO / "CarlaBEV" / "assets" / map_name / f"{map_name}-{size}-rgb.png"
+def town_map_asset(map_name: str, size: int) -> Traversable:
+    return files("CarlaBEV").joinpath("assets", map_name, f"{map_name}-{size}-rgb.png")
 
 
 def load_font(size: int) -> ImageFont.ImageFont:

@@ -4,27 +4,34 @@ import hashlib
 import json
 import math
 from collections import defaultdict
+from importlib.metadata import version
 from pathlib import Path
 from statistics import mean
 from typing import Any
 
 import numpy as np
+from CarlaBEV.config import EnvConfig, RandomNavigationReset, build_random_navigation_options
+from CarlaBEV.envs.carlabev import CarlaBEV
 from PIL import Image
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn, TimeRemainingColumn
 
 from .common import (
-    CARLABEV_REPO,
     CoverageData,
     DEFAULT_MAP_ASSET_SIZE,
     DIFFICULTY_LABELS,
     SceneSample,
-    town_map_asset_path,
+    town_map_asset,
     write_dataclass_csv,
     write_points_csv,
 )
 
-from CarlaBEV.config import EnvConfig, RandomNavigationReset, build_random_navigation_options  # noqa: E402
-from CarlaBEV.envs.carlabev import CarlaBEV  # noqa: E402
+
+LEGACY_DIFFICULTY_PRESETS = {
+    "rt_no_traffic_v1": "no_traffic",
+    "rt_easy_v1": "easy",
+    "rt_medium_v1": "medium",
+    "rt_hard_v1": "hard",
+}
 
 
 def make_env(frame_size: int) -> CarlaBEV:
@@ -229,8 +236,8 @@ def generate_dataset(
         "intersection_required": intersection_required,
         "max_route_attempts": max_route_attempts,
         "ego_route_graph": ego_route_graph,
-        "carlabev_repo": str(CARLABEV_REPO),
-        "map_asset": str(town_map_asset_path("Town01", map_asset_size)),
+        "carlabev_version": version("carlabev"),
+        "map_asset": str(town_map_asset("Town01", map_asset_size)),
         "pairs": {},
     }
 
@@ -245,6 +252,7 @@ def generate_dataset(
         pair_task = progress.add_task("Seed/difficulty pairs", total=total_pairs)
 
         for difficulty_id in difficulty_ids:
+            difficulty_preset_id = LEGACY_DIFFICULTY_PRESETS.get(difficulty_id, difficulty_id)
             for seed in seeds:
                 env = make_env(frame_size)
                 pair_samples: list[SceneSample] = []
@@ -260,7 +268,7 @@ def generate_dataset(
                         applied_seed = seed if seed_mode == "fixed" else seed + sample_index
                         options = build_random_navigation_options(
                             RandomNavigationReset(
-                                difficulty_id=difficulty_id,
+                                difficulty_preset_id=difficulty_preset_id,
                                 route_profile=route_profile,
                                 route_profile_mix=route_profile_mix,
                                 min_turns=min_turns,
