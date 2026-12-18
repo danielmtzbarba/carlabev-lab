@@ -80,3 +80,22 @@ def test_route_progress_starts_at_the_beginning_of_the_route():
         for seed in range(5):
             _, info = envs.reset(seed=seed)
             assert np.all(info["route_progress"] < 0.1)
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+@pytest.mark.parametrize("study", sorted(specs()))
+def test_study_resets_and_steps_on_the_pinned_simulator(study, tmp_path):
+    spec = next(iter(specs()[study].values()))
+    protocol = build_protocol(spec.train, seed=0, key="t", num_envs=1)
+    with closing(build_vector_env(spec.env, num_envs=1, seed=0)) as envs:
+        seeds, options = protocol.reset_args([True])
+        obs, _ = envs.reset(seed=seeds, options=options)
+        assert envs.observation_space.contains(obs)
+
+        action = np.zeros_like(envs.action_space.sample())
+        obs, rewards, *_ = envs.step(action)
+        assert envs.observation_space.contains(obs)
+        assert np.isfinite(rewards).all()
+
+    assert not (tmp_path / "CarlaBEV").exists(), "scene library written implicitly"
