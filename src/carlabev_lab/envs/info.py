@@ -1,4 +1,7 @@
-"""CarlaBEV 0.9.0 reports keys that are None in some envs only, which Gymnasium cannot merge."""
+"""CarlaBEV 0.9.0 reports keys that are None in some envs only, which Gymnasium cannot merge.
+
+Remove once danielmtzbarba/carlabev-env#13 is released.
+"""
 
 import gymnasium as gym
 
