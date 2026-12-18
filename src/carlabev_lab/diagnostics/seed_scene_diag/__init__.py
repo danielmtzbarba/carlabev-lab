@@ -1,2 +1,0 @@
-"""Seed scene diagnostics package."""
-
