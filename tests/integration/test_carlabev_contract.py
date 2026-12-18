@@ -5,12 +5,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 from CarlaBEV.config import EnvConfig, RunConfig
-from CarlaBEV.envs import make_env
 from gymnasium.spaces import Discrete
 
 from src.config.base_config import ArgsCarlaBEV, to_carlabev_run_config
 from src.config.experiment_loader import apply_experiment_config
 from src.config.reset_protocol import build_train_protocol_sampler
+from src.config.studies.registry import list_study_ids
+from src.utils.vector_env import make_env
 
 
 @pytest.fixture(autouse=True)
@@ -25,8 +26,8 @@ def headless(monkeypatch, tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.envdep
-@pytest.mark.parametrize("study_id", ["PPO_NAVIGATION", "EDGE_CASE_SCENARIOS"])
-def test_registered_study_resets_and_steps_on_pinned_simulator(study_id):
+@pytest.mark.parametrize("study_id", list_study_ids())
+def test_registered_study_resets_and_steps_on_pinned_simulator(study_id, tmp_path):
     assert version("carlabev") == "0.9.0"
     args = apply_experiment_config(ArgsCarlaBEV(), 1, study_id=study_id)
     args.num_envs = 1
@@ -53,6 +54,8 @@ def test_registered_study_resets_and_steps_on_pinned_simulator(study_id):
         assert (terminated | truncated).tolist() == [True]
         assert np.isfinite(info["episode_info"]["return"][0])
         assert info["episode_info"]["length"][0] == 1
+
+    assert not (tmp_path / "CarlaBEV").exists(), "scene library written implicitly"
 
 
 @pytest.mark.integration

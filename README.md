@@ -41,7 +41,7 @@ uv run --locked drl train exp --study-id PPO_NAVIGATION --exp-id 26
 uv run --locked drl eval exp --study-id PPO_NAVIGATION --exp-id 26
 ```
 
-On this baseline, the lab forwards a curriculum setting, `max_vehicles`, to CarlaBEV 0.9.0, which rejects it during config validation. The training and evaluation commands require that compatibility fix.
+The scene library is disabled by default, so runs write no scene database.
 
 Evaluation uses the latest run for the selected study and experiment. Optuna tuning runs through `drl tune run`, and `drl results leaderboard` summarizes completed trials from the study’s SQLite database.
 
@@ -71,7 +71,7 @@ uv sync --locked
 uv run --locked pytest
 ```
 
-The tests cover study configuration, CLI dispatch, reset protocols, PPO training and evaluation, and tuning. On this baseline, four tests fail at the config validation issue described above.
+The tests cover study configuration, CLI dispatch, reset protocols, PPO training and evaluation, and tuning.
 
 ## License
 
