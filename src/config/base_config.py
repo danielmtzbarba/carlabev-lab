@@ -70,6 +70,15 @@ class EnvConfig:
     reward_mode: str
     reward_profile_id: str
 
+    physics_dt: float | None
+    action_repeat: int
+    max_episode_duration_s: float | None
+    scene_library_enabled: bool
+    scene_library_path: str | None
+    scene_library_read_only: bool
+    scene_library_require_hit: bool
+    scene_library_generator_version: str | None
+
     def __init__(
         self,
         *,
@@ -104,6 +113,14 @@ class EnvConfig:
         masked: bool | None = None,
         action_space: str | None = None,
         reward_type: str | None = None,
+        physics_dt: float | None = None,
+        action_repeat: int = 1,
+        max_episode_duration_s: float | None = None,
+        scene_library_enabled: bool = False,
+        scene_library_path: str | None = None,
+        scene_library_read_only: bool = True,
+        scene_library_require_hit: bool = False,
+        scene_library_generator_version: str | None = None,
     ):
         if obs_space is not None:
             _warn_legacy_name("obs_space", "obs_mode")
@@ -161,6 +178,14 @@ class EnvConfig:
         self.route_direction_metrics_enabled = route_direction_metrics_enabled
         self.reward_mode = reward_mode
         self.reward_profile_id = reward_profile_id
+        self.physics_dt = physics_dt
+        self.action_repeat = action_repeat
+        self.max_episode_duration_s = max_episode_duration_s
+        self.scene_library_enabled = scene_library_enabled
+        self.scene_library_path = scene_library_path
+        self.scene_library_read_only = scene_library_read_only
+        self.scene_library_require_hit = scene_library_require_hit
+        self.scene_library_generator_version = scene_library_generator_version
 
     @property
     def obs_space(self) -> str:
@@ -246,6 +271,14 @@ class EnvConfig:
             "route_direction_metrics_enabled": self.route_direction_metrics_enabled,
             "reward_mode": self.reward_mode,
             "reward_profile_id": self.reward_profile_id,
+            "physics_dt": self.physics_dt,
+            "action_repeat": self.action_repeat,
+            "max_episode_duration_s": self.max_episode_duration_s,
+            "scene_library_enabled": self.scene_library_enabled,
+            "scene_library_path": self.scene_library_path,
+            "scene_library_read_only": self.scene_library_read_only,
+            "scene_library_require_hit": self.scene_library_require_hit,
+            "scene_library_generator_version": self.scene_library_generator_version,
         }
 
     def legacy_aliases(self) -> dict:
@@ -377,7 +410,22 @@ class ArgsCarlaBEV:
 
 
 def to_carlabev_env_config(env_cfg: EnvConfig) -> CarlaBEVEnvConfig:
+    optional = {
+        name: getattr(env_cfg, name)
+        for name in (
+            "physics_dt",
+            "max_episode_duration_s",
+            "scene_library_path",
+            "scene_library_generator_version",
+        )
+        if getattr(env_cfg, name) is not None
+    }
     return CarlaBEVEnvConfig(
+        **optional,
+        action_repeat=env_cfg.action_repeat,
+        scene_library_enabled=env_cfg.scene_library_enabled,
+        scene_library_read_only=env_cfg.scene_library_read_only,
+        scene_library_require_hit=env_cfg.scene_library_require_hit,
         seed=env_cfg.seed,
         fps=env_cfg.fps,
         size=env_cfg.size,
@@ -399,7 +447,6 @@ def to_carlabev_env_config(env_cfg: EnvConfig) -> CarlaBEVEnvConfig:
         reward_mode=env_cfg.reward_mode,
         reward_profile_id=env_cfg.reward_profile_id,
         traffic_enabled=env_cfg.traffic_enabled,
-        max_vehicles=env_cfg.max_vehicles,
         route_direction_metrics_enabled=env_cfg.route_direction_metrics_enabled,
     )
 
