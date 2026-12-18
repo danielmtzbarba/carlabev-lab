@@ -56,7 +56,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "src"]
 markers = [
     "unit: fast isolated tests",
     "integration: multi-module local integration",
