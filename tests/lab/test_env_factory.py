@@ -59,8 +59,14 @@ def test_one_vector_reset_takes_different_options_per_slot():
         protocol = build_protocol(spec.train, seed=0, key="t", num_envs=2)
         seeds, options = protocol.reset_args([True, True])
         options["per_slot"] = [
-            {**options["per_slot"][0], "config_file": "assets/scenes/jaywalk-01.01.json"},
-            {**options["per_slot"][1], "config_file": "assets/scenes/leadbrake-01.01.json"},
+            {
+                **options["per_slot"][0],
+                "config_file": "assets/scenes/jaywalk-01.01.json",
+            },
+            {
+                **options["per_slot"][1],
+                "config_file": "assets/scenes/leadbrake-01.01.json",
+            },
         ]
 
         first, _ = envs.reset(seed=seeds, options=options)

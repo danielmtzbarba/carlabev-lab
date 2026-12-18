@@ -15,7 +15,7 @@ class TrainContext:
     rng: np.random.Generator
     device: str
     envs: Any = None
-    sampler: Any = None
+    protocol: Any = None
     dataset: Any = None
 
 
@@ -34,8 +34,14 @@ class Algorithm(Protocol):
         """Run one iteration (collect and update) and return its metrics."""
         ...
 
+    def pop_episodes(self) -> list[dict]:
+        """Training episodes finished since the last call."""
+        ...
+
     def policy(self) -> Policy: ...
 
-    def state_dict(self) -> dict: ...
+    def snapshot(self) -> dict:
+        """Restart the episodes and return everything needed to continue from here."""
+        ...
 
-    def load_state_dict(self, state: dict) -> None: ...
+    def restore(self, state: dict) -> None: ...
