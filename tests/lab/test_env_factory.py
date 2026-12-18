@@ -79,7 +79,12 @@ def test_route_progress_starts_at_the_beginning_of_the_route():
     with closing(build_vector_env(spec.env, num_envs=2, seed=0)) as envs:
         for seed in range(5):
             _, info = envs.reset(seed=seed)
-            assert np.all(info["route_progress"] < 0.1)
+            best = info["route_progress"]
+            assert np.all(best < 0.1)
+            for _ in range(30):
+                info = envs.step(envs.action_space.sample())[-1]
+                assert np.all(info["route_progress"] >= best)
+                best = info["route_progress"]
 
 
 @pytest.mark.integration

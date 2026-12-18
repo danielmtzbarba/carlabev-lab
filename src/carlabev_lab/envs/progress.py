@@ -12,7 +12,7 @@ from CarlaBEV.src.deeprl.carl_reward_fn import (
 
 
 class RouteProgress(gym.Wrapper):
-    """Adds `info["route_progress"]` in [0, 1]."""
+    """Adds `info["route_progress"]` in [0, 1], which never decreases in an episode."""
 
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
@@ -20,6 +20,7 @@ class RouteProgress(gym.Wrapper):
         self._mpp = self.env.unwrapped.units.metric.meters_per_pixel
         self._route = [(x * self._mpp, y * self._mpp) for x, y in zip(*scene.route)]
         self._lengths = cumulative_lengths(self._route)
+        self._best = 0.0
         return obs, self._with_progress(info)
 
     def step(self, action):
@@ -31,4 +32,5 @@ class RouteProgress(gym.Wrapper):
         travelled = compute_route_progress(x, y, self._route, self._lengths)
         total = self._lengths[-1]
         progress = float(travelled / total) if total > 0 else 0.0
-        return {**info, "route_progress": min(max(progress, 0.0), 1.0)}
+        self._best = max(self._best, min(progress, 1.0))
+        return {**info, "route_progress": self._best}
