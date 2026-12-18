@@ -7,11 +7,11 @@ from rich.console import Console
 from rich.progress import Progress
 from rich.table import Table
 
-from CarlaBEV.envs import make_env
 from src.agents import build_agent
 from src.config.reset_protocol import build_eval_protocol_samplers
 from src.config.base_config import to_carlabev_run_config
 from src.eval.scoring import compute_comfort_score, compute_eval_score
+from src.utils.vector_env import make_env
 
 
 def _evenly_spaced_indices(total: int, count: int) -> list[int]:

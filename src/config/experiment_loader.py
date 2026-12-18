@@ -222,10 +222,9 @@ def run_experiment(args: ArgsCarlaBEV, trial=None, seed_idx: int = None) -> floa
     import optuna
     import torch
 
-    from CarlaBEV.envs import make_env
-
     from src.trainers import build_trainer
     from src.utils.logger import DRLogger
+    from src.utils.vector_env import make_env
 
     study = get_study_config(args.study_id)
     experiment = get_experiment_spec(args.study_id, args.exp_id)
