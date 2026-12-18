@@ -274,9 +274,6 @@ def train_ppo(cfg, envs, logger, device, trial=None):
         b_returns = returns.reshape(-1).to(device)
         b_values = values.reshape(-1).to(device)
 
-        # ✅ Normalize returns (helps stabilize value function training)
-        b_returns = (b_returns - b_returns.mean()) / (b_returns.std() + 1e-8)
-
         # Optimize
         b_inds = np.arange(ppo_cfg.batch_size)
         clipfracs = []
