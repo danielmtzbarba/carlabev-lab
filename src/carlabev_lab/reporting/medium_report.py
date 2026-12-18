@@ -13,6 +13,7 @@ from CarlaBEV.envs.fov import FovRenderSpec, FovRenderer
 from CarlaBEV.tools.visualize_semantic_channels import _semantic_rows
 from CarlaBEV.tools.visualize_vehicle_temporal_fusion import _build_variants, _draw_variant_grid
 from CarlaBEV.wrappers.rgb_to_semantic import rgb_to_semantic_mask, vehicle_channel_index
+from src.config.reset_protocol import DIFFICULTY_PRESETS
 
 
 @dataclass
@@ -84,7 +85,9 @@ def _build_env(args: Args) -> CarlaBEV:
 
 def _medium_reset_options(args: Args) -> dict[str, object]:
     return build_random_navigation_options(
-        RandomNavigationReset(difficulty_id=args.difficulty_id)
+        RandomNavigationReset(
+            difficulty_preset_id=DIFFICULTY_PRESETS[args.difficulty_id]
+        )
     )
 
 

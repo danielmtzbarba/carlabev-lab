@@ -24,6 +24,14 @@ from src.config.studies.models import (
 from src.config.studies.registry import get_eval_protocol, get_train_protocol
 
 
+DIFFICULTY_PRESETS = {
+    "rt_no_traffic_v1": "no_traffic",
+    "rt_easy_v1": "easy",
+    "rt_medium_v1": "medium",
+    "rt_hard_v1": "hard",
+}
+
+
 class ResetProtocolSampler:
     def __init__(self, cfg, protocol: ProtocolSpec):
         self.cfg = cfg
@@ -95,7 +103,9 @@ class ResetProtocolSampler:
         difficulty_id = getattr(self.cfg.env, "difficulty_id", None)
         if difficulty_id is not None:
             options = build_random_navigation_options(
-                RandomNavigationReset(difficulty_id=difficulty_id),
+                RandomNavigationReset(
+                    difficulty_preset_id=DIFFICULTY_PRESETS[difficulty_id]
+                ),
                 reset_mask=reset_mask,
             )
         else:
