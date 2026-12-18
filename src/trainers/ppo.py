@@ -200,12 +200,23 @@ def train_ppo(cfg, envs, logger, device, trial=None):
             # Store normalized rewards
             rewards[step].copy_(rewards_tensor)
 
+            # Bootstrap time-limit ends from the final observation (autoreset is off)
+            truncated = np.asarray(truncations, dtype=bool)
+            if truncated.any():
+                final_obs = torch.as_tensor(
+                    next_obs_np[truncated], dtype=torch.float32, device=device
+                )
+                with torch.no_grad():
+                    rewards[step, torch.as_tensor(truncated, device=device)] += (
+                        ppo_cfg.gamma * agent.get_value(final_obs).view(-1)
+                    )
+
             # Compute done flags
             dones_np = np.logical_or(terminations, truncations)
 
             mean_return = None
             # Episode logging for every finished env
-            for i, ended in enumerate(terminations):
+            for i, ended in enumerate(dones_np):
                 if ended:
                     ep_return = infos["episode_info"]["return"][i]
                     return_buffer.append(ep_return)
