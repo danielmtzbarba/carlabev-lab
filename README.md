@@ -42,7 +42,7 @@ uv run --locked drl report aggregate --runs runs --name eval
 ```
 
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
-- A resumed run reproduces an uninterrupted one on the same hardware. Saving a checkpoint ends the episodes in progress, so `--checkpoint-every` is part of the run.
+- On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so `--checkpoint-every` is part of the run.
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
 - `drl report aggregate` writes means and interquartile means with bootstrap intervals across seeds to `results/summary.csv`. `--compare A B` adds the probability that group A beats group B.
