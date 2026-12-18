@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from carlabev_lab.config.spec import ProtocolRef
 from carlabev_lab.core.registry import Registry
+from carlabev_lab.envs.curriculum import Curriculum
 
 PROTOCOLS: Registry[type["ResetProtocol"]] = Registry("reset protocol")
 
@@ -64,6 +65,9 @@ class ResetProtocol(ABC):
             self.counts[slot] += int(resetting)
         return seeds, {"reset_mask": mask.copy(), "per_slot": per_slot}
 
+    def update(self, mean_return: float) -> None:
+        """Feedback from training, for protocols that adapt."""
+
     def state_dict(self) -> dict:
         return {"counts": list(self.counts)}
 
@@ -79,6 +83,9 @@ class RandomNavigation(ResetProtocol):
         difficulty: str | None = None
         num_vehicles: int | None = None
         route_dist_range: tuple[int, int] | None = None
+        curriculum: Literal["off", "vehicles", "route", "both"] = "off"
+        """Adapts the explicit fields once `update` receives returns."""
+        max_vehicles: int = 25
 
         @model_validator(mode="after")
         def _one_definition(self):
@@ -88,15 +95,43 @@ class RandomNavigation(ResetProtocol):
                 raise ValueError(
                     "give difficulty, or both num_vehicles and route_dist_range"
                 )
+            if self.curriculum != "off" and self.difficulty is not None:
+                raise ValueError("curriculum needs the explicit fields")
             return self
+
+    def __init__(self, params, **kwargs):
+        super().__init__(params, **kwargs)
+        self.current = params.num_vehicles, params.route_dist_range
+        self.curriculum = (
+            None
+            if params.curriculum == "off"
+            else Curriculum(params.curriculum, params.max_vehicles)
+        )
+
+    def update(self, mean_return):
+        if self.curriculum is not None:
+            self.current = self.curriculum.step(mean_return)
+
+    def state_dict(self):
+        state = super().state_dict()
+        if self.curriculum is not None:
+            state["current"] = self.current
+            state["curriculum"] = self.curriculum.state_dict()
+        return state
+
+    def load_state_dict(self, state):
+        super().load_state_dict(state)
+        if self.curriculum is not None:
+            self.current = tuple(state["current"])
+            self.curriculum.load_state_dict(state["curriculum"])
 
     def options(self, slot, count, rng):
         if self.params.difficulty is not None:
             request = RandomNavigationReset(difficulty_preset_id=self.params.difficulty)
         else:
             request = RandomNavigationReset(
-                num_vehicles=self.params.num_vehicles,
-                route_dist_range=self.params.route_dist_range,
+                num_vehicles=self.current[0],
+                route_dist_range=self.current[1],
             )
         return build_random_navigation_options(request)
 

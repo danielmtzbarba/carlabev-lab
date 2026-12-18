@@ -25,29 +25,215 @@ base:
   tags: []
 experiments:
   exp_1: {}
+  exp_2:
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 0
   exp_3:
     env: {reward_profile_id: carl_base_v1}
+  exp_4:
+    env: {reward_profile_id: carl_base_v1}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 0
   exp_5:
     env: {obs_mode: bev_semantic}
+  exp_6:
+    env: {obs_mode: bev_semantic}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 0
   exp_7:
     env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic}
+  exp_8:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 0
   exp_9:
     env: {traffic_enabled: true}
     train:
       params: {num_vehicles: 25}
+  exp_10:
+    env: {traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 25
   exp_11:
     env: {reward_profile_id: carl_base_v1, traffic_enabled: true}
     train:
       params: {num_vehicles: 25}
+  exp_12:
+    env: {reward_profile_id: carl_base_v1, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 25
   exp_13:
     env: {obs_mode: bev_semantic, traffic_enabled: true}
     train:
       params: {num_vehicles: 25}
+  exp_14:
+    env: {obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 25
   exp_15:
     env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
     train:
       params: {num_vehicles: 25}
+  exp_16:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 25
+  exp_17:
+    env: {reward_profile_id: carl_base_v1, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: vehicles
+        max_vehicles: 25
+  exp_18:
+    env: {reward_profile_id: carl_base_v1, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25
+  exp_19:
+    env: {reward_profile_id: carl_base_v1, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 25
+  exp_20:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: vehicles
+        max_vehicles: 25
+  exp_21:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25
+  exp_22:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: both
+        max_vehicles: 25
+  exp_23:
+    env: {reward_profile_id: carl_base_v1}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 0
+  exp_24:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 0
   exp_25:
     env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
     train:
       params: {num_vehicles: 25}
+  exp_26:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25
+  exp_27:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, fov_masked: true, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25
+  exp_28:
+    env: {action_profile_id: continuous_gsb_v1, reward_profile_id: carl_base_v1, obs_mode: bev_semantic,
+      traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25
+  exp_29:
+    env: {action_profile_id: continuous_gsb_v1, reward_profile_id: carl_base_v1, obs_mode: bev_semantic,
+      fov_masked: true, traffic_enabled: true}
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25
+  exp_30:
+    env:
+      reward_profile_id: carl_base_v1
+      obs_mode: bev_semantic
+      ego_anchor: [0.5, 0.75]
+      traffic_enabled: true
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25
+  exp_31:
+    env:
+      action_profile_id: continuous_gsb_v1
+      reward_profile_id: carl_base_v1
+      obs_mode: bev_semantic
+      ego_anchor: [0.5, 0.75]
+      traffic_enabled: true
+    train:
+      params:
+        num_vehicles: 0
+        route_dist_range: [50, 150]
+        curriculum: route
+        max_vehicles: 25

@@ -31,11 +31,10 @@ def legacy(study, name):
 
 
 @pytest.mark.envdep
-def test_every_experiment_without_curriculum_was_converted():
+def test_every_legacy_experiment_was_converted():
     for study, legacy_id in LEGACY_IDS.items():
         experiments = get_study_config(legacy_id).experiments
-        expected = {f"exp_{i}" for i, e in experiments.items() if e.curriculum == "off"}
-        assert set(STUDIES[study]) == expected
+        assert set(STUDIES[study]) == {f"exp_{i}" for i in experiments}
 
 
 @pytest.mark.envdep
@@ -50,15 +49,24 @@ def test_simulator_config_matches_legacy(study, name):
 @pytest.mark.envdep
 @pytest.mark.parametrize(
     ("study", "name"),
-    [case for case in CASES if STUDIES[case[0]][case[1]].train.name != "scenario_catalog"],
+    [(s, n) for s, n in CASES if STUDIES[s][n].train.name != "scenario_catalog"],
 )
 def test_training_reset_options_match_legacy(study, name):
     args = legacy(study, name)
     sampler = build_train_protocol_sampler(args)
-    old = sampler.next_options([True], mean_return=0.0, curriculum_state=CurriculumState(args.env))
+    state = CurriculumState(args.env)
     protocol = build_protocol(STUDIES[study][name].train, seed=0, key="t", num_envs=1)
-    new = protocol.reset_args([True])[1]["per_slot"][0]
 
+    # The first reset uses the initial values when a curriculum adapts them.
+    if STUDIES[study][name].train.params.get("curriculum", "off") != "off":
+        old, new = sampler.next_options([True]), protocol.reset_args([True])[1]
+        assert_same_options(old, new["per_slot"][0])
+    for mean_return in [0.0, 20.0, 45.0, 60.0, 60.0, 10.0, 33.0] * 3:
+        old = sampler.next_options([True], mean_return, curriculum_state=state)
+        protocol.update(mean_return)
+        assert_same_options(old, protocol.reset_args([True])[1]["per_slot"][0])
+
+
+def assert_same_options(old, new):
     assert new == {k: v for k, v in old.items() if k in new}
     assert set(old) - set(new) == {"reset_mask", "protocol_id", "protocol_mode"}
-
