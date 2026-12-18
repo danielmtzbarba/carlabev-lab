@@ -7,8 +7,17 @@ class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class WrapperRef(Spec):
+    """An extra gymnasium wrapper applied on top of the simulator chain."""
+
+    target: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class EnvSpec(Spec):
     map_name: str = "Town01"
+    size: int = 128
+    fps: int = 60
     obs_mode: str = "bev_semantic"
     semantic_mask_ch: str = "6-class"
     obs_size: tuple[int, int] = (96, 96)
@@ -22,6 +31,9 @@ class EnvSpec(Spec):
     physics_dt: float | None = None
     action_repeat: int = 1
     max_episode_duration_s: float | None = None
+    scenes_path: str = "assets/scenes"
+    route_direction_metrics: bool = True
+    wrappers: list[WrapperRef] = Field(default_factory=list)
 
 
 class AlgorithmSpec(Spec):
