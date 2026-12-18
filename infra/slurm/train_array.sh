@@ -1,0 +1,40 @@
+#!/bin/bash
+# One task per experiment and seed. Submit from the repository root after
+# `mkdir -p logs` (Slurm does not create it), e.g.
+#   STUDY=navigation_difficulty EXPERIMENTS="exp_1 exp_2 exp_3 exp_4" \
+#   SEEDS="2 3 5 7 11 13 17 19 23 29" sbatch --array=0-39 infra/slurm/train_array.sh
+# Resubmitting a task resumes it from its last checkpoint.
+#SBATCH --job-name=carlabev_train
+#SBATCH --output=logs/train_%A_%a.out
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=14
+#SBATCH --gres=gpu:1
+#SBATCH --time=04:00:00
+
+set -euo pipefail
+
+: "${STUDY:?}" "${EXPERIMENTS:?}" "${SEEDS:?}"
+read -ra experiments <<<"${EXPERIMENTS}"
+read -ra seeds <<<"${SEEDS}"
+count=$((${#experiments[@]} * ${#seeds[@]}))
+index="${SLURM_ARRAY_TASK_ID}"
+if ((index >= count)); then
+    echo "Task ${index} is out of range: ${count} runs." >&2
+    exit 1
+fi
+experiment="${experiments[index / ${#seeds[@]}]}"
+seed="${seeds[index % ${#seeds[@]}]}"
+
+export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 SDL_VIDEODRIVER=dummy
+cd "${SLURM_SUBMIT_DIR}"
+
+resume=()
+if [[ -f "runs/${STUDY}/${experiment}/seed_${seed}/checkpoints/last.pt" ]]; then
+    resume=(--resume)
+fi
+
+srun uv run --locked drl train "${STUDY}" "${experiment}" --seed "${seed}" \
+    --num-envs "${SLURM_CPUS_PER_TASK}" \
+    --final-eval-episodes "${FINAL_EVAL_EPISODES:-1000}" \
+    "${resume[@]}"

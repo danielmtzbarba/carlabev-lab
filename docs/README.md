@@ -1,6 +1,6 @@
 # Observation gallery
 
-These figures show a representative medium difficulty Town01 scene and several ways to present it to a PPO policy.
+These figures show a representative medium difficulty Town01 scene and several ways to present it to a policy.
 
 | Figure | What it shows |
 | --- | --- |
@@ -11,4 +11,4 @@ These figures show a representative medium difficulty Town01 scene and several w
 
 The individual exports are grouped by [RGB frame](representative_rgb/), [semantic mode](semantic_modes/), [anchor](anchor_modes/), and [temporal fusion mode](temporal_fusion/).
 
-See the [project README](../README.md) for setup and study commands.
+See the [project README](../README.md) for setup and commands.

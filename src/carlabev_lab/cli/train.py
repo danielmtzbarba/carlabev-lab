@@ -51,6 +51,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--checkpoint-every", type=int, default=100_000)
     parser.add_argument("--eval-every", type=int, default=1_000_000)
     parser.add_argument("--eval-episodes", type=int, help="default: from the study")
+    parser.add_argument(
+        "--final-eval-episodes", type=int, help="default: --eval-episodes"
+    )
     return parser.parse_args(argv)
 
 
@@ -99,7 +102,8 @@ def main(argv: list[str]) -> None:
                 Path.cwd(),
             )
 
-        count = args.eval_episodes or spec.eval.episodes
+        periodic = args.eval_episodes or spec.eval.episodes
+        final = args.final_eval_episodes or periodic
 
         def periodic_evaluation(learner):
             name = "eval" if learner.finished else f"eval_{learner.global_step}"
@@ -107,7 +111,7 @@ def main(argv: list[str]) -> None:
                 learner.policy(),
                 spec,
                 run.episodes / f"{name}.csv",
-                episodes=count,
+                episodes=final if learner.finished else periodic,
                 num_envs=args.eval_envs,
                 seed=args.seed,
                 step=learner.global_step,
