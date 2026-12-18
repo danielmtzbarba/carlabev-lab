@@ -1,0 +1,29 @@
+# Focused navigation ablation at medium traffic difficulty that isolates the effect of temporal fusion mode.
+study_id: navigation_medium_temporal_fusion
+base:
+  env:
+    action_profile_id: discrete9_v1
+    reward_profile_id: carl_base_v1
+    obs_mode: bev_semantic
+    semantic_mask_ch: 4-class
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: true
+  algorithm: {name: ppo}
+  train:
+    name: random_navigation
+    params: {difficulty: medium}
+  eval:
+    protocols:
+    - name: random_navigation
+      params: {difficulty: medium}
+  tags: [medium, temporal_fusion, stack, center]
+experiments:
+  exp_1: {}
+  exp_2:
+    env: {temporal_fusion_mode: vehicle_temporal}
+    tags: [medium, temporal_fusion, vehicle_temporal, center]
+  exp_3:
+    env: {temporal_fusion_mode: vehicle_weighted}
+    tags: [medium, temporal_fusion, vehicle_weighted, center]

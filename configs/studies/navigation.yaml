@@ -1,0 +1,53 @@
+# Primary PPO navigation study covering action space, traffic, input, reward, curriculum, and FOV masking variants.
+study_id: navigation
+base:
+  env:
+    action_profile_id: discrete9_v1
+    reward_profile_id: shaping_base_v1
+    obs_mode: bev_rgb
+    semantic_mask_ch: 6-class
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: false
+  algorithm: {name: ppo}
+  train:
+    name: random_navigation
+    params:
+      num_vehicles: 0
+      route_dist_range: [30, 1000]
+  eval:
+    protocols:
+    - name: random_navigation
+      params:
+        num_vehicles: 25
+        route_dist_range: [250, 500]
+  tags: []
+experiments:
+  exp_1: {}
+  exp_3:
+    env: {reward_profile_id: carl_base_v1}
+  exp_5:
+    env: {obs_mode: bev_semantic}
+  exp_7:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic}
+  exp_9:
+    env: {traffic_enabled: true}
+    train:
+      params: {num_vehicles: 25}
+  exp_11:
+    env: {reward_profile_id: carl_base_v1, traffic_enabled: true}
+    train:
+      params: {num_vehicles: 25}
+  exp_13:
+    env: {obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params: {num_vehicles: 25}
+  exp_15:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params: {num_vehicles: 25}
+  exp_25:
+    env: {reward_profile_id: carl_base_v1, obs_mode: bev_semantic, traffic_enabled: true}
+    train:
+      params: {num_vehicles: 25}

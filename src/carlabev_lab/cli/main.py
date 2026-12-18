@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 
 USAGE = """Usage:
+  drl config list|show|validate [ARGS...]
   drl train exp [ARGS...]
   drl eval exp [ARGS...]
   drl tune run [ARGS...]
@@ -225,6 +226,11 @@ def main(argv: Sequence[str] | None = None) -> object:
 
     args = _normalize_legacy_args(args)
     group = _pop_command(args, "drl")
+
+    if group == "config":
+        from carlabev_lab.cli import app
+
+        return app.main([group, *args])
 
     if group == "train":
         return run_train_command(args)

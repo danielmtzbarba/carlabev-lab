@@ -27,3 +27,14 @@ def load_study(path: Path) -> dict[str, RunSpec]:
         )
         for name, override in document["experiments"].items()
     }
+
+
+def load_studies(directory: Path) -> dict[str, dict[str, RunSpec]]:
+    studies: dict[str, dict[str, RunSpec]] = {}
+    for path in sorted(directory.glob("*.yaml")):
+        specs = load_study(path)
+        study_id = next(iter(specs.values())).study_id
+        if study_id in studies:
+            raise ValueError(f"Duplicate study id {study_id!r} in {path}")
+        studies[study_id] = specs
+    return studies

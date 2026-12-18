@@ -13,9 +13,9 @@ class Command:
 
 
 COMMANDS: dict[str, Command] = {
-    "config list": Command("List studies and experiments", 1),
-    "config show": Command("Print a resolved run specification", 1),
-    "config validate": Command("Validate every study against the simulator", 1),
+    "config list": Command("List studies and experiments", 1, "carlabev_lab.cli.config_commands:list_studies"),
+    "config show": Command("Print a resolved run specification", 1, "carlabev_lab.cli.config_commands:show"),
+    "config validate": Command("Validate every study against the simulator", 1, "carlabev_lab.cli.config_commands:validate"),
     "train": Command("Train or resume one experiment and seed", 2),
     "eval": Command("Evaluate a policy and write one row per episode", 2),
     "report aggregate": Command("Intervals across seeds from episode files", 2),

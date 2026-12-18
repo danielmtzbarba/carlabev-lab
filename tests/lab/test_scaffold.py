@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from carlabev_lab.cli.app import resolve
-from carlabev_lab.config.loader import load_study
+from carlabev_lab.config.loader import load_studies
 from carlabev_lab.core.registry import Registry
 
 STUDIES = Path(__file__).resolve().parents[2] / "configs" / "studies"
@@ -11,10 +11,11 @@ STUDIES = Path(__file__).resolve().parents[2] / "configs" / "studies"
 
 @pytest.mark.unit
 def test_experiments_override_the_base():
-    specs = load_study(STUDIES / "example_navigation.yaml")
-    assert specs["baseline"].env.fov_masked
-    assert not specs["no_fov_mask"].env.fov_masked
-    assert specs["no_fov_mask"].env.action_profile_id == "discrete9_v1"
+    specs = load_studies(STUDIES)["navigation_difficulty"]
+    assert specs["exp_1"].env.traffic_enabled is False
+    assert specs["exp_2"].env.traffic_enabled
+    assert specs["exp_2"].train.params == {"difficulty": "easy"}
+    assert specs["exp_2"].env.action_profile_id == "discrete9_v1"
 
 
 @pytest.mark.unit
