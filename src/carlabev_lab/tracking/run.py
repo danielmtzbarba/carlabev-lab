@@ -1,0 +1,41 @@
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from carlabev_lab.config.spec import RunSpec
+from carlabev_lab.tracking.provenance import write_provenance
+
+
+@dataclass(frozen=True)
+class RunDirectory:
+    root: Path
+
+    @classmethod
+    def for_run(cls, base: Path, spec: RunSpec, seed: int) -> "RunDirectory":
+        return cls(base / spec.study_id / spec.experiment / f"seed_{seed}")
+
+    @property
+    def config(self) -> Path:
+        return self.root / "config.yaml"
+
+    @property
+    def provenance(self) -> Path:
+        return self.root / "provenance.json"
+
+    @property
+    def checkpoints(self) -> Path:
+        return self.root / "checkpoints"
+
+    @property
+    def episodes(self) -> Path:
+        return self.root / "episodes"
+
+    def create(self, spec: RunSpec, seed: int, *, repo: Path) -> None:
+        """Refuses to reuse a directory, so a run is never overwritten."""
+        self.root.mkdir(parents=True, exist_ok=False)
+        self.checkpoints.mkdir()
+        self.episodes.mkdir()
+        payload = {"seed": seed, "spec": spec.model_dump(mode="json")}
+        self.config.write_text(yaml.safe_dump(payload, sort_keys=False))
+        write_provenance(self.provenance, repo)
