@@ -13,12 +13,32 @@ class Command:
 
 
 COMMANDS: dict[str, Command] = {
-    "config list": Command("List studies and experiments", 1, "carlabev_lab.cli.config_commands:list_studies"),
-    "config show": Command("Print a resolved run specification", 1, "carlabev_lab.cli.config_commands:show"),
-    "config validate": Command("Validate every study against the simulator", 1, "carlabev_lab.cli.config_commands:validate"),
-    "train": Command("Train or resume one experiment and seed", 2),
-    "eval": Command("Evaluate a policy and write one row per episode", 2),
-    "report aggregate": Command("Intervals across seeds from episode files", 2),
+    "config list": Command(
+        "List studies and experiments",
+        1,
+        "carlabev_lab.cli.config_commands:list_studies",
+    ),
+    "config show": Command(
+        "Print a resolved run specification", 1, "carlabev_lab.cli.config_commands:show"
+    ),
+    "config validate": Command(
+        "Validate every study against the simulator",
+        1,
+        "carlabev_lab.cli.config_commands:validate",
+    ),
+    "train": Command(
+        "Train or resume one experiment and seed", 2, "carlabev_lab.cli.train:main"
+    ),
+    "eval": Command(
+        "Evaluate a policy and write one row per episode",
+        2,
+        "carlabev_lab.cli.evaluate:main",
+    ),
+    "report aggregate": Command(
+        "Intervals across seeds from episode files",
+        2,
+        "carlabev_lab.cli.report:aggregate",
+    ),
     "report tables": Command("Export summary tables", 2),
     "report curves": Command("Export learning curves and convergence", 3),
     "scene build": Command("Build a scene library with splits", 3),

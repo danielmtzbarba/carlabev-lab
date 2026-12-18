@@ -31,11 +31,11 @@ class RunDirectory:
     def episodes(self) -> Path:
         return self.root / "episodes"
 
-    def create(self, spec: RunSpec, seed: int, *, repo: Path) -> None:
+    def create(self, spec: RunSpec, seed: int, *, repo: Path, **settings) -> None:
         """Refuses to reuse a directory, so a run is never overwritten."""
         self.root.mkdir(parents=True, exist_ok=False)
         self.checkpoints.mkdir()
         self.episodes.mkdir()
-        payload = {"seed": seed, "spec": spec.model_dump(mode="json")}
+        payload = {"seed": seed, **settings, "spec": spec.model_dump(mode="json")}
         self.config.write_text(yaml.safe_dump(payload, sort_keys=False))
         write_provenance(self.provenance, repo)

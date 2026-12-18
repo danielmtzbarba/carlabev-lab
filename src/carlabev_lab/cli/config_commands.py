@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 
+from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401  (registers ppo)
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.envs.factory import env_config
@@ -23,6 +24,8 @@ def _parse(argv: list[str], prog: str, *positional: str):
 def check(spec: RunSpec) -> None:
     """Fail if the simulator or a protocol would reject the specification."""
     env_config(spec.env)
+    algorithm = ALGORITHMS.get(spec.algorithm.name)
+    algorithm.Params.model_validate(spec.algorithm.params)
     for ref in (spec.train, *spec.eval.protocols):
         protocol = build_protocol(ref, seed=0, key=spec.study_id, num_envs=2)
         protocol.reset_args([True, True])

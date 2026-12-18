@@ -72,3 +72,11 @@ def test_one_vector_reset_takes_different_options_per_slot():
         first, _ = envs.reset(seed=seeds, options=options)
 
         assert not np.array_equal(first[0], first[1])
+
+
+def test_route_progress_starts_at_the_beginning_of_the_route():
+    spec = specs()["navigation_difficulty"]["exp_3"]
+    with closing(build_vector_env(spec.env, num_envs=2, seed=0)) as envs:
+        for seed in range(5):
+            _, info = envs.reset(seed=seed)
+            assert np.all(info["route_progress"] < 0.1)

@@ -57,7 +57,8 @@ class Checkpoint:
             save_checkpoint(algorithm, self.directory / "last.pt")
 
     def on_end(self, algorithm: Algorithm):
-        save_checkpoint(algorithm, self.directory / "final.pt")
+        for name in ("last.pt", "final.pt"):
+            save_checkpoint(algorithm, self.directory / name)
 
 
 class Evaluation:

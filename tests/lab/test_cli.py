@@ -1,0 +1,37 @@
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from carlabev_lab.cli import evaluate, report, train
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_train_resume_eval_and_report(monkeypatch, tmp_path):
+    (tmp_path / "assets").symlink_to(ROOT / "assets", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    runs = ["--studies", str(ROOT / "configs" / "studies")]
+    experiment = ["navigation_difficulty", "exp_3", "--name", "test", "--device", "cpu"]
+    size = ["--num-envs", "2", "--eval-envs", "1", "--eval-episodes", "2"]
+    short = [
+        "--set=algorithm.params.total_timesteps=512",
+        "--set=algorithm.params.num_steps=128",
+        "--set=env.max_episode_duration_s=1",
+    ]
+    train.main(experiment + size + short + runs)
+    run = tmp_path / "runs" / "navigation_difficulty" / "exp_3-test" / "seed_0"
+    assert len(pd.read_csv(run / "episodes" / "eval.csv")) == 2
+
+    train.main(experiment + size + runs + ["--resume"])
+    evaluate.main(
+        [str(run), "--episodes", "2", "--num-envs", "1", "--device", "cpu"]
+        + ["--name", "cross", "--suite", "navigation_difficulty/exp_3"]
+        + runs
+    )
+    report.aggregate(["--reps", "100"])
+    summary = pd.read_csv(tmp_path / "results" / "summary.csv")
+    assert set(summary.group) == {"navigation_difficulty/exp_3-test"}

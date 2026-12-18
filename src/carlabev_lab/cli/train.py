@@ -1,0 +1,129 @@
+import argparse
+from contextlib import closing
+from pathlib import Path
+
+import torch
+import yaml
+
+from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401  (registers ppo)
+from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
+from carlabev_lab.cli.session import evaluate_to_file, pick_device
+from carlabev_lab.config.loader import load_studies
+from carlabev_lab.config.spec import RunSpec
+from carlabev_lab.core.algorithm import TrainContext
+from carlabev_lab.envs.factory import build_vector_env
+from carlabev_lab.envs.protocols import build_protocol
+from carlabev_lab.tracking.provenance import write_provenance
+from carlabev_lab.tracking.run import RunDirectory
+from carlabev_lab.tracking.seeding import seed_everything, validate_seed
+from carlabev_lab.tracking.sinks import CsvTable, JsonLines, TensorBoard
+from carlabev_lab.training.callbacks import Checkpoint, Evaluation, Logging
+from carlabev_lab.training.runner import train
+
+
+def override(spec: RunSpec, assignments: list[str]) -> RunSpec:
+    """Apply `a.b.c=value` settings; the result is validated again."""
+    data = spec.model_dump()
+    for assignment in assignments:
+        path, _, value = assignment.partition("=")
+        *parents, leaf = path.split(".")
+        target = data
+        for key in parents:
+            target = target[key]
+        target[leaf] = yaml.safe_load(value)
+    return RunSpec.model_validate(data)
+
+
+def parse(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="drl train")
+    parser.add_argument("study")
+    parser.add_argument("experiment")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--num-envs", type=int, default=14)
+    parser.add_argument("--eval-envs", type=int, default=4)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--deterministic", action="store_true")
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--name", help="suffix for the run folder, e.g. with --set")
+    parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
+    parser.add_argument("--runs", type=Path, default=Path("runs"))
+    parser.add_argument("--checkpoint-every", type=int, default=100_000)
+    parser.add_argument("--eval-every", type=int, default=1_000_000)
+    parser.add_argument("--eval-episodes", type=int, help="default: from the study")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str]) -> None:
+    args = parse(argv)
+    validate_seed(args.seed, "train")
+    spec = load_studies(args.studies)[args.study][args.experiment]
+    if args.name:
+        spec = spec.model_copy(update={"experiment": f"{spec.experiment}-{args.name}"})
+    spec = override(spec, args.set)
+    run = RunDirectory.for_run(args.runs, spec, args.seed)
+    num_envs = args.num_envs
+
+    if args.resume:
+        saved = yaml.safe_load(run.config.read_text())
+        spec, num_envs = RunSpec.model_validate(saved["spec"]), saved["num_envs"]
+    elif args.set and not args.name:
+        raise SystemExit("--set changes the experiment: give the run a --name")
+
+    device = pick_device(args.device)
+    rng = seed_everything(args.seed, deterministic=args.deterministic)
+    algorithm_class = ALGORITHMS.get(spec.algorithm.name)
+    params = algorithm_class.Params.model_validate(spec.algorithm.params)
+    if not args.resume:
+        run.create(spec, args.seed, repo=Path.cwd(), num_envs=num_envs)
+
+    envs = build_vector_env(spec.env, num_envs=num_envs, seed=args.seed)
+    protocol = build_protocol(
+        spec.train,
+        seed=args.seed,
+        key=f"{spec.study_id}:train",
+        num_envs=num_envs,
+    )
+    with closing(envs):
+        context = TrainContext(rng, device, envs=envs, protocol=protocol)
+        algorithm = algorithm_class(params, context)
+        episodes = CsvTable(run.episodes / "train.csv")
+        if args.resume:
+            state = torch.load(
+                run.checkpoints / "last.pt", map_location=device, weights_only=False
+            )
+            algorithm.restore(state)
+            episodes.truncate(algorithm.global_step)
+            write_provenance(
+                run.root / f"provenance_resume_{algorithm.global_step}.json",
+                Path.cwd(),
+            )
+
+        count = args.eval_episodes or spec.eval.episodes
+
+        def periodic_evaluation(learner):
+            name = "eval" if learner.finished else f"eval_{learner.global_step}"
+            evaluate_to_file(
+                learner.policy(),
+                spec,
+                run.episodes / f"{name}.csv",
+                episodes=count,
+                num_envs=args.eval_envs,
+                seed=args.seed,
+                step=learner.global_step,
+                run_id=f"{spec.study_id}/{spec.experiment}/seed_{args.seed}",
+            )
+
+        start = algorithm.global_step
+        sinks = [
+            JsonLines(run.root / "metrics.jsonl"),
+            TensorBoard(run.root / "tensorboard"),
+        ]
+        train(
+            algorithm,
+            [
+                Logging(sinks, episodes),
+                Evaluation(periodic_evaluation, args.eval_every, start),
+                Checkpoint(run.checkpoints, args.checkpoint_every, start),
+            ],
+        )

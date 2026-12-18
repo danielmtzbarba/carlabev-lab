@@ -106,9 +106,9 @@ def evaluate(
                 episode_return=float(summary["return"][slot]),
                 length=int(summary["length"][slot]),
                 route_length_m=float(_value(summary, "len_ego_route", slot, 0.0)),
-                route_completion=float(
-                    np.clip(_value(summary, "final_progress", slot, 0.0), 0.0, 1.0)
-                ),
+                route_completion=1.0
+                if summary["termination"][slot] == "success"
+                else float(_value(info, "route_progress", slot, 0.0)),
                 infractions=_infractions(info, summary, slot),
                 comfort={k: float(_value(summary, k, slot, 0.0)) for k in COMFORT},
             )
