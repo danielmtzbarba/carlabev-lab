@@ -6,6 +6,7 @@ class EpisodeRecord:
     """One evaluated episode: the only input to metrics and reports."""
 
     run_id: str
+    episode: int
     seed: int
     checkpoint_step: int
     policy_id: str

@@ -15,6 +15,7 @@ PACKAGES = (
     "data",
     "models",
     "policies",
+    "metrics",
 )
 ALLOWED = {
     "core": {"core"},
@@ -22,11 +23,12 @@ ALLOWED = {
     "envs": {"core", "config", "envs"},
     "algorithms": {"core", "config", "algorithms", "models", "policies"},
     "training": {"core", "config", "training"},
-    "evaluation": {"core", "config", "evaluation"},
+    "evaluation": {"core", "config", "envs", "evaluation", "tracking"},
     "tracking": {"core", "config", "tracking"},
     "data": {"core", "config", "data"},
     "models": {"core", "models"},
     "policies": {"core", "models", "policies"},
+    "metrics": {"core", "metrics"},
 }
 
 
