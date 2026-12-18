@@ -89,6 +89,7 @@ def test_weights_match_legacy_ppo(
         update_epochs=2,
         channels=[8, 16, 16],
         fc_size=32,
+        learning_rate=0.05,
     )
     for name, value in settings.items():
         setattr(tiny_cfg.ppo, name, value)
@@ -98,6 +99,9 @@ def test_weights_match_legacy_ppo(
         next_options=lambda **k: {},
         next_reset_seeds=lambda mask: [0] * len(mask),
     )
+    # Adam hides gradient magnitudes; with SGD the weights are linear in them.
+    sgd = torch.optim.SGD
+    monkeypatch.setattr(torch.optim, "Adam", lambda p, lr, eps: sgd(p, lr))
     monkeypatch.setattr(legacy, "build_train_protocol_sampler", lambda cfg: sampler)
     monkeypatch.setattr(legacy, "evaluate_ppo", lambda *a, **k: fixed_eval_payload)
     built = {}
