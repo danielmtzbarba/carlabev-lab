@@ -68,6 +68,33 @@ A run folder `runs/<study>/<experiment>/seed_<seed>/` holds `config.yaml`, `prov
 
 `result-studies/carlabev-0.1.0/` holds Optuna databases from an earlier simulator version. The code that reads them is at the `legacy-final` tag.
 
+## Observation pipeline and wrapper hooks
+
+`build_vector_env` builds each slot with `CarlaBEV.envs.make_carlabev_env`, appends any configured `env.wrappers` in order, and wraps the slot with `SlotOptions` so a single vector reset accepts per-slot options. Set `env.vector: async` in a study YAML (or `--set env.vector=async`) to use `AsyncVectorEnv` instead of `SyncVectorEnv` (both run with autoreset disabled).
+
+```yaml
+env:
+  vector: sync
+  wrappers:
+    - target: my_package.wrappers:MyObservationWrapper
+      params:
+        scale: 1.0
+```
+
+Channel counts emitted by the simulator at `frame_stack=4` and `obs_size=[96, 96]` (the encoder sizes its linear layer from `observation_space.shape` and fixes input scaling from `observation_space.high` at construction):
+
+| `obs_mode` | `semantic_mask_ch` | `temporal_fusion_mode` | Shape (`C, H, W`) | Dtype / range |
+| --- | --- | --- | --- | --- |
+| `bev_rgb` | — | `stack` | `(4, 96, 96)` | `uint8` `[0, 255]` |
+| `bev_semantic` | `binary` | `stack` | `(4, 96, 96)` | `float32` `[0, 1]` |
+| `bev_semantic` | `2-class` | `stack` | `(8, 96, 96)` | `float32` `[0, 1]` |
+| `bev_semantic` | `4-class` | `stack` | `(16, 96, 96)` | `float32` `[0, 1]` |
+| `bev_semantic` | `5-class` | `stack` | `(20, 96, 96)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `stack` | `(24, 96, 96)` | `float32` `[0, 1]` |
+| `bev_semantic` | `7-class` | `stack` | `(28, 96, 96)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `vehicle_temporal` | `(8, 96, 96)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `vehicle_weighted` | `(6, 96, 96)` | `float32` `[0, 1]` |
+
 ## Development
 
 ```bash
