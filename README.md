@@ -8,7 +8,7 @@ A Python lab for training and evaluating driving policies in [CarlaBEV](https://
 
 ## Install
 
-Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile installs [CarlaBEV 0.9.0](https://pypi.org/project/carlabev/0.9.0/) from PyPI. Run commands from the repository root, where `assets/scenes/` is.
+Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile installs [CarlaBEV 0.9.1](https://pypi.org/project/carlabev/0.9.1/) from PyPI. Run commands from the repository root, where `assets/scenes/` is.
 
 ```bash
 uv sync --locked

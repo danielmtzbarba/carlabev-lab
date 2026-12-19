@@ -13,7 +13,6 @@ from CarlaBEV.config import (
 from CarlaBEV.envs import make_carlabev_env
 
 from carlabev_lab.config.spec import EnvSpec, WrapperRef
-from carlabev_lab.envs.info import DropNoneInfo
 from carlabev_lab.envs.slots import SlotOptions
 
 
@@ -91,7 +90,7 @@ def build_vector_env(
         thunk = make_carlabev_env(slot, cfg, evaluation)
 
         def build() -> gym.Env:
-            env = DropNoneInfo(thunk())
+            env = thunk()
             for ref in spec.wrappers:
                 env = _wrapper(ref)(env, **ref.params)
             return SlotOptions(env, slot)

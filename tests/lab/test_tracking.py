@@ -47,6 +47,6 @@ def test_run_directory_records_provenance_and_is_never_reused(tmp_path):
     manifest = json.loads(run.provenance.read_text())
     assert manifest["git"]["commit"]
     assert manifest["files"]["uv.lock"]
-    assert manifest["packages"]["carlabev"] == "0.9.0"
+    assert manifest["packages"]["carlabev"] == "0.9.1"
     with pytest.raises(FileExistsError):
         run.create(spec, 2, repo=ROOT)

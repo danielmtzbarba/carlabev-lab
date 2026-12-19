@@ -59,7 +59,7 @@ wheels = [
 
 [[package]]
 name = "carlabev"
-version = "0.9.0"
+version = "0.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gymnasium" },
@@ -78,9 +78,9 @@ dependencies = [
     { name = "scipy" },
     { name = "tyro" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/a5/20d4d701644c8d1418ebbe9ebb82a0a743d88b055d1dfe554a93552c17ef/carlabev-0.9.0.tar.gz", hash = "sha256:67efd6edc71bb364367dac852a03cd9065ed61fd2b2731733c0974d483c5b4cf", size = 977076, upload-time = "2026-12-01T10:12:49.221Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/c6/d9fb55684de7abed24629bbf4f2327fa3270537da523b47eb754c8b3df31/carlabev-0.9.1.tar.gz", hash = "sha256:06979dd3a3995aa2f1009bc3b7a80e96ccd2f50b6004c6b55049feabf0b780b0", size = 980174, upload-time = "2026-12-19T12:15:14.882Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/e8/32369e75bc8bd2b3f8d8bb5a2172ce15dce27342307574fede9c22500ae2/carlabev-0.9.0-py3-none-any.whl", hash = "sha256:7073c804ab1dbc77f724fc1b25af4c5578df45ad7de566f517ad8be851f6a34d", size = 936570, upload-time = "2026-12-01T10:12:47.378Z" },
+    { url = "https://files.pythonhosted.org/packages/91/b9/0a794439134dcd02b72a638783ceedfba635633c2b7c02c8a51556ddce43/carlabev-0.9.1-py3-none-any.whl", hash = "sha256:29d90b13e1161f5f1f7eb24b0e6722a09a4c520b87c62123f9bae0e09d0e4176", size = 938665, upload-time = "2026-12-19T12:15:13.389Z" },
 ]
 
 [[package]]
@@ -109,7 +109,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "carlabev", specifier = "==0.9.0" },
+    { name = "carlabev", specifier = "==0.9.1" },
     { name = "gymnasium" },
     { name = "numpy", specifier = ">=2.3.1" },
     { name = "pandas", specifier = ">=2.3.1" },
