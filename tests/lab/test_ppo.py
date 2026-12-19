@@ -86,3 +86,69 @@ def test_episode_boundary_learning_target(time_limit, monkeypatch):
     first = 1 + (0.5 * 4 if time_limit else 0) - 2
     second = 1 + 0.5 * 4 - 8
     assert gradients == pytest.approx([-(first + second) / 2])
+
+
+@pytest.mark.unit
+def test_ppo_reward_modes_clip_vs_normalize():
+    import gymnasium as gym
+
+    class DummyEnv:
+        num_envs = 2
+        single_observation_space = gym.spaces.Box(0.0, 1.0, (4, 64, 64), np.float32)
+        single_action_space = gym.spaces.Discrete(4)
+
+    base = dict(total_timesteps=16, num_steps=4, channels=[8, 16, 16], fc_size=16)
+    clip_algo = ppo.PPO(
+        ppo.PPO.Params(**base, reward="clip"),
+        TrainContext(
+            np.random.default_rng(0), "cpu", envs=DummyEnv(), protocol=Protocol()
+        ),
+    )
+    norm_algo = ppo.PPO(
+        ppo.PPO.Params(**base, reward="normalize"),
+        TrainContext(
+            np.random.default_rng(0), "cpu", envs=DummyEnv(), protocol=Protocol()
+        ),
+    )
+
+    raw = np.array([5.0, -3.0], dtype=np.float32)
+    done = np.array([False, True])
+    np.testing.assert_allclose(clip_algo._reward(raw, done), [1.0, -1.0])
+    assert clip_algo.return_stats.count == 0
+
+    scaled = norm_algo._reward(raw, done)
+    assert norm_algo.return_stats.count == 2
+    assert norm_algo.discounted[1] == 0.0
+    assert np.isfinite(scaled).all() and (np.abs(scaled) <= 10.0).all()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("normalize_returns", [False, True])
+def test_ppo_value_scaling_is_consistent_in_update(normalize_returns, monkeypatch):
+    monkeypatch.setattr(ppo, "build_actor_critic", lambda _: ValueFromObservation())
+    monkeypatch.setattr(ppo, "model_config", lambda *a, **k: {})
+    params = ppo.PPO.Params(
+        total_timesteps=4,
+        num_steps=2,
+        num_minibatches=1,
+        update_epochs=1,
+        learning_rate=0.0,
+        gamma=0.5,
+        gae_lambda=1.0,
+        norm_adv=False,
+        normalize_returns=normalize_returns,
+    )
+    algorithm = ppo.PPO(
+        params,
+        TrainContext(
+            np.random.default_rng(0), "cpu", envs=Env(False), protocol=Protocol()
+        ),
+    )
+
+    metrics = algorithm.step()
+    assert np.isfinite(metrics["loss/value"])
+    assert np.isfinite(metrics["loss/policy"])
+    if normalize_returns:
+        assert algorithm.value_stats.count == 2
+    else:
+        assert algorithm.value_stats.count == 0
