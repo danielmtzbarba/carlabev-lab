@@ -49,6 +49,18 @@ uv run --locked drl report aggregate --runs runs --name eval
 
 `infra/slurm/train_array.sh` submits experiments and seeds as a job array.
 
+## Scene libraries
+
+Suites live in `configs/suites/` (e.g. `navigation_v1`) with disjoint `train`, `tuning` and `eval` splits:
+
+```bash
+uv run --locked drl scene build --suite navigation_v1 --shards 4 --out libs/navigation_v1.db
+uv run --locked drl scene verify --library libs/navigation_v1.db --content-check --replay-sample 5
+uv run --locked drl scene freeze --library libs/navigation_v1.db
+```
+
+For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combine shards with `drl scene merge --out libs/navigation_v1.db --inputs 'libs/shard_*.db'`. Library-backed studies use `name: library` protocols with `env.scene_library.enabled: true`, `read_only: true`, and `require_hit: true`.
+
 The other commands listed by `drl --help` are not implemented yet, hyperparameter search among them. PPO is the only algorithm.
 
 ## Layout and outputs

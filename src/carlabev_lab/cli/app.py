@@ -41,9 +41,18 @@ COMMANDS: dict[str, Command] = {
     ),
     "report tables": Command("Export summary tables", 2),
     "report curves": Command("Export learning curves and convergence", 3),
-    "scene build": Command("Build a scene library with splits", 3),
-    "scene verify": Command("Check split disjointness and replay", 3),
-    "scene freeze": Command("Version and lock a scene library", 3),
+    "scene build": Command(
+        "Build a scene library with splits", 3, "carlabev_lab.cli.scene:build"
+    ),
+    "scene merge": Command(
+        "Merge scene-library shards and manifests", 3, "carlabev_lab.cli.scene:merge"
+    ),
+    "scene verify": Command(
+        "Check split disjointness and replay", 3, "carlabev_lab.cli.scene:verify"
+    ),
+    "scene freeze": Command(
+        "Version and lock a scene library", 3, "carlabev_lab.cli.scene:freeze"
+    ),
     "data record": Command("Record rollouts and reference actions", 3),
     "data stats": Command("Summarise a recorded dataset", 3),
     "tune run": Command("Search hyperparameters on tuning data", 3),
