@@ -1,0 +1,103 @@
+import importlib
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import gymnasium as gym
+from CarlaBEV.config import (
+    EnvConfig,
+    RunConfig,
+    get_action_profile_spec,
+    get_reward_profile_spec,
+)
+from CarlaBEV.envs import make_carlabev_env
+
+from carlabev_lab.config.spec import EnvSpec, WrapperRef
+from carlabev_lab.envs.slots import SlotOptions
+
+
+@dataclass(frozen=True)
+class VideoSpec:
+    directory: Path
+    name_prefix: str = "episode"
+    episodes: Sequence[int] = field(default_factory=list)
+
+
+def env_config(spec: EnvSpec) -> EnvConfig:
+    optional = {
+        name: getattr(spec, name)
+        for name in ("physics_dt", "max_episode_duration_s")
+        if getattr(spec, name) is not None
+    }
+    return EnvConfig(
+        **optional,
+        size=spec.size,
+        fps=spec.fps,
+        map_name=spec.map_name,
+        obs_mode=spec.obs_mode,
+        obs_size=spec.obs_size,
+        semantic_mask_ch=spec.semantic_mask_ch,
+        temporal_fusion_mode=spec.temporal_fusion_mode,
+        frame_stack=spec.frame_stack,
+        fov_masked=spec.fov_masked,
+        ego_anchor_x_frac=spec.ego_anchor[0],
+        ego_anchor_y_frac=spec.ego_anchor[1],
+        action_mode=get_action_profile_spec(spec.action_profile_id).action_mode,
+        action_profile_id=spec.action_profile_id,
+        reward_mode=get_reward_profile_spec(spec.reward_profile_id).family,
+        reward_profile_id=spec.reward_profile_id,
+        traffic_enabled=spec.traffic_enabled,
+        action_repeat=spec.action_repeat,
+        scenes_path=spec.scenes_path,
+        route_direction_metrics_enabled=spec.route_direction_metrics,
+        render_mode="rgb_array",
+        scene_library_enabled=False,
+        scene_library_read_only=True,
+    )
+
+
+def run_config(
+    spec: EnvSpec, *, num_envs: int, seed: int, video: VideoSpec | None = None
+) -> RunConfig:
+    recording = {}
+    if video is not None:
+        recording = {
+            "capture_video": True,
+            "video_output_dir": str(video.directory),
+            "video_name_prefix": video.name_prefix,
+            "video_episode_indices": list(video.episodes) or None,
+        }
+    return RunConfig(env=env_config(spec), num_envs=num_envs, seed=seed, **recording)
+
+
+def _wrapper(ref: WrapperRef):
+    module, name = ref.target.split(":")
+    return getattr(importlib.import_module(module), name)
+
+
+def build_vector_env(
+    spec: EnvSpec,
+    *,
+    num_envs: int,
+    seed: int,
+    evaluation: bool = False,
+    video: VideoSpec | None = None,
+) -> gym.vector.VectorEnv:
+    """Same per-env chain as `CarlaBEV.envs.make_env`, plus the lab wrappers."""
+    cfg = run_config(spec, num_envs=num_envs, seed=seed, video=video)
+
+    def factory(slot: int):
+        thunk = make_carlabev_env(slot, cfg, evaluation)
+
+        def build() -> gym.Env:
+            env = thunk()
+            for ref in spec.wrappers:
+                env = _wrapper(ref)(env, **ref.params)
+            return SlotOptions(env, slot)
+
+        return build
+
+    return gym.vector.SyncVectorEnv(
+        [factory(slot) for slot in range(num_envs)],
+        autoreset_mode=gym.vector.AutoresetMode.DISABLED,
+    )

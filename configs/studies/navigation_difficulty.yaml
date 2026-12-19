@@ -1,0 +1,50 @@
+# Navigation difficulty ablation that isolates the effect of random-traffic difficulty while holding semantic classes, temporal fusion, and FOV anchor fixed.
+study_id: navigation_difficulty
+base:
+  env:
+    action_profile_id: discrete9_v1
+    reward_profile_id: carl_base_v1
+    obs_mode: bev_semantic
+    semantic_mask_ch: 4-class
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: false
+  algorithm: {name: ppo}
+  train:
+    name: random_navigation
+    params: {difficulty: no_traffic}
+  eval:
+    protocols:
+    - name: random_navigation
+      params: {difficulty: no_traffic}
+  tags: [difficulty, no-traffic]
+experiments:
+  exp_1: {}
+  exp_2:
+    env: {traffic_enabled: true}
+    train:
+      params: {difficulty: easy}
+    eval:
+      protocols:
+      - name: random_navigation
+        params: {difficulty: easy}
+    tags: [difficulty, easy]
+  exp_3:
+    env: {traffic_enabled: true}
+    train:
+      params: {difficulty: medium}
+    eval:
+      protocols:
+      - name: random_navigation
+        params: {difficulty: medium}
+    tags: [difficulty, medium]
+  exp_4:
+    env: {traffic_enabled: true}
+    train:
+      params: {difficulty: hard}
+    eval:
+      protocols:
+      - name: random_navigation
+        params: {difficulty: hard}
+    tags: [difficulty, hard]

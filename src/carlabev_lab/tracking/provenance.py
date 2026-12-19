@@ -1,0 +1,69 @@
+import hashlib
+import json
+import os
+import platform
+import socket
+import subprocess
+import sys
+from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+import torch
+
+PACKAGES = ("carlabev", "carlabev-lab", "gymnasium", "numpy", "optuna", "torch")
+
+
+def _git(repo: Path, *args: str) -> str | None:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _sha256(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _version(package: str) -> str | None:
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return None
+
+
+def collect_provenance(repo: Path, *, files: dict[str, Path] | None = None) -> dict:
+    """What produced a run. `files` adds content hashes, e.g. of a scene library."""
+    status = _git(repo, "status", "--porcelain")
+    diff = _git(repo, "diff", "HEAD")
+    return {
+        "created_at": datetime.now(UTC).isoformat(),
+        "argv": sys.argv,
+        "git": {
+            "commit": _git(repo, "rev-parse", "HEAD"),
+            "dirty": None if status is None else bool(status),
+            "diff_sha256": hashlib.sha256(diff.encode()).hexdigest() if diff else None,
+        },
+        "files": {
+            name: _sha256(path)
+            for name, path in ({"uv.lock": repo / "uv.lock"} | (files or {})).items()
+        },
+        "packages": {name: _version(name) for name in PACKAGES},
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "cpu_count": os.cpu_count(),
+        "cuda": torch.version.cuda,
+        "cudnn": torch.backends.cudnn.version(),
+        "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
+        "hostname": socket.gethostname(),
+        "slurm": {
+            key: value for key, value in os.environ.items() if key.startswith("SLURM_")
+        },
+    }
+
+
+def write_provenance(path: Path, repo: Path, **kwargs) -> None:
+    path.write_text(json.dumps(collect_provenance(repo, **kwargs), indent=2))

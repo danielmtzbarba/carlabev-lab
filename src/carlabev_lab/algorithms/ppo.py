@@ -1,0 +1,332 @@
+import time
+from collections import deque
+from typing import Literal
+
+import numpy as np
+import torch
+from pydantic import BaseModel, ConfigDict
+from torch import nn
+
+from carlabev_lab.algorithms import ALGORITHMS
+from carlabev_lab.algorithms.normalize import RunningStats
+from carlabev_lab.core.algorithm import TrainContext
+from carlabev_lab.models.actor_critic import build_actor_critic, model_config
+from carlabev_lab.policies.actor import ActorPolicy
+
+Decay = Literal["linear", "cosine", "exp", "constant"]
+MIN_MINIBATCH = 256
+
+
+class Params(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    total_timesteps: int = 5_000_000
+    learning_rate: float = 3e-4
+    anneal_lr: bool = True
+    gamma: float = 0.995
+    gae_lambda: float = 0.9
+    num_steps: int = 256
+    num_minibatches: int = 4
+    update_epochs: int = 6
+    ent_coef: float = 0.015
+    ent_decay_factor: float = 0.2
+    ent_decay: Decay = "cosine"
+    vf_coef: float = 0.65
+    vf_decay_factor: float = 0.85
+    vf_decay: Decay = "linear"
+    clip_coef: float = 0.18
+    clip_decay_factor: float = 0.65
+    clip_decay: Decay = "cosine"
+    clip_vloss: bool = True
+    norm_adv: bool = True
+    target_kl: float | None = 0.015
+    max_grad_norm: float = 0.4
+    channels: list[int] = [32, 64, 64]
+    fc_size: int = 512
+    reward: Literal["clip", "normalize"] = "clip"
+    """clip: to [-1, 1]. normalize: divide by the running std of the discounted return."""
+    normalize_returns: bool = False
+    """Train the critic on standardised returns and map its outputs back for GAE."""
+
+
+def decayed(start: float, factor: float, progress: float, mode: Decay) -> float:
+    end = start * factor
+    if mode == "linear":
+        return start + (end - start) * progress
+    if mode == "cosine":
+        return end + (start - end) * 0.5 * (1 + np.cos(np.pi * progress))
+    if mode == "exp":
+        return end + (start - end) * np.exp(-5 * progress)
+    return start
+
+
+@ALGORITHMS.register("ppo")
+class PPO:
+    Params = Params
+
+    def __init__(self, params: Params, context: TrainContext):
+        self.params = params
+        self.envs = context.envs
+        self.protocol = context.protocol
+        self.rng = context.rng
+        self.device = context.device
+        num_envs = self.envs.num_envs
+
+        self.batch_size = num_envs * params.num_steps
+        self.minibatch_size = self.batch_size // params.num_minibatches
+        if self.minibatch_size < MIN_MINIBATCH:
+            self.minibatch_size = min(MIN_MINIBATCH, self.batch_size)
+        self.iterations = max(1, params.total_timesteps // self.batch_size)
+
+        self.model = build_actor_critic(
+            model_config(
+                self.envs.single_observation_space,
+                self.envs.single_action_space,
+                channels=params.channels,
+                features=params.fc_size,
+            )
+        ).to(self.device)
+        self.optimizer = torch.optim.Adam(
+            self.model.parameters(), lr=params.learning_rate, eps=1e-5
+        )
+
+        self.global_step = 0
+        self.iteration = 0
+        self.returns = deque(maxlen=50)
+        self.episodes: list[dict] = []
+        self.return_stats = RunningStats()
+        self.value_stats = RunningStats()
+        self.discounted = np.zeros(num_envs)
+        self._allocate(num_envs)
+        self.next_obs = None
+
+    def _allocate(self, num_envs: int) -> None:
+        steps = (self.params.num_steps, num_envs)
+        space = self.envs.single_observation_space
+        dtype = torch.from_numpy(np.zeros(0, dtype=space.dtype)).dtype
+        self.obs = torch.zeros(steps + space.shape, dtype=dtype, device=self.device)
+        action_shape = self.envs.single_action_space.shape
+        action_type = torch.float32 if action_shape else torch.long
+        self.actions = torch.zeros(
+            steps + action_shape, dtype=action_type, device=self.device
+        )
+        self.log_probs, self.rewards, self.dones, self.values = (
+            torch.zeros(steps, device=self.device) for _ in range(4)
+        )
+
+    @property
+    def finished(self) -> bool:
+        return self.iteration >= self.iterations
+
+    def policy(self) -> ActorPolicy:
+        return ActorPolicy(self.model, f"ppo@{self.global_step}")
+
+    def pop_episodes(self) -> list[dict]:
+        episodes, self.episodes = self.episodes, []
+        return episodes
+
+    # --- rollout ---------------------------------------------------------
+
+    def _tensor(self, array, dtype=torch.float32):
+        return torch.as_tensor(np.asarray(array), dtype=dtype, device=self.device)
+
+    def _reset(self, mask: np.ndarray):
+        seeds, options = self.protocol.reset_args(mask)
+        return self.envs.reset(seed=seeds, options=options)[0]
+
+    def _restart(self) -> None:
+        self.next_obs = self._reset(np.ones(self.envs.num_envs, dtype=bool))
+        self.next_done = np.zeros(self.envs.num_envs, dtype=bool)
+        self.discounted[:] = 0.0
+
+    def _denormalize(self, values):
+        if not self.params.normalize_returns:
+            return values
+        return values * self.value_stats.std + self.value_stats.mean
+
+    def _reward(self, reward: np.ndarray, done: np.ndarray) -> np.ndarray:
+        if self.params.reward == "clip":
+            return np.clip(reward, -1, 1)
+        self.discounted = self.discounted * self.params.gamma + reward
+        self.return_stats.update(self.discounted)
+        self.discounted[done] = 0.0
+        return np.clip(reward / (self.return_stats.std + 1e-8), -10, 10)
+
+    def _record(self, info: dict, done: np.ndarray) -> None:
+        episode = info["episode_info"]
+        for slot in np.flatnonzero(done):
+            self.returns.append(float(episode["return"][slot]))
+            self.episodes.append(
+                {
+                    "step": self.global_step,
+                    "return": float(episode["return"][slot]),
+                    "length": int(episode["length"][slot]),
+                    "termination": str(episode["termination"][slot]),
+                }
+            )
+
+    @torch.no_grad()
+    def _collect(self) -> None:
+        for step in range(self.params.num_steps):
+            self.global_step += self.envs.num_envs
+            self.obs[step] = torch.as_tensor(self.next_obs, device=self.device)
+            self.dones[step] = self._tensor(self.next_done)
+
+            raw, action, log_prob, _, value = self.model.act(self.obs[step])
+            self.actions[step] = raw
+            self.log_probs[step] = log_prob
+            self.values[step] = self._denormalize(value)
+
+            obs, reward, terminated, truncated, info = self.envs.step(
+                action.cpu().numpy()
+            )
+            terminated = np.asarray(terminated, dtype=bool)
+            truncated = np.asarray(truncated, dtype=bool)
+            done = terminated | truncated
+            self.rewards[step] = self._tensor(self._reward(reward, done))
+            # Time limits are not terminal: bootstrap from the final observation.
+            if truncated.any():
+                final = torch.as_tensor(obs[truncated], device=self.device)
+                self.rewards[step, self._tensor(truncated, torch.bool)] += (
+                    self.params.gamma * self._denormalize(self.model.value(final))
+                )
+            if done.any():
+                self._record(info, done)
+                self.protocol.update(sum(self.returns) / len(self.returns))
+                obs = self._reset(done)
+            self.next_obs, self.next_done = obs, done
+
+    @torch.no_grad()
+    def _advantages(self):
+        next_value = self._denormalize(
+            self.model.value(torch.as_tensor(self.next_obs, device=self.device))
+        )
+        advantages = torch.zeros_like(self.rewards)
+        last = torch.zeros_like(next_value)
+        for t in reversed(range(self.params.num_steps)):
+            if t == self.params.num_steps - 1:
+                alive = 1.0 - self._tensor(self.next_done)
+                following = next_value
+            else:
+                alive = 1.0 - self.dones[t + 1]
+                following = self.values[t + 1]
+            delta = (
+                self.rewards[t] + self.params.gamma * following * alive - self.values[t]
+            )
+            last = delta + self.params.gamma * self.params.gae_lambda * alive * last
+            advantages[t] = last
+        return advantages, advantages + self.values
+
+    # --- update ----------------------------------------------------------
+
+    def _update(self, advantages, returns, clip: float, ent: float, vf: float):
+        p = self.params
+        values = self.values.reshape(-1)
+        returns = returns.reshape(-1)
+        if p.normalize_returns:
+            self.value_stats.update(returns.cpu().numpy())
+            mean, std = self.value_stats.mean, self.value_stats.std + 1e-8
+            values, returns = (values - mean) / std, (returns - mean) / std
+        obs = self.obs.flatten(0, 1)
+        actions = self.actions.flatten(0, 1)
+        log_probs = self.log_probs.reshape(-1)
+        advantages = advantages.reshape(-1)
+
+        for _ in range(p.update_epochs):
+            order = self.rng.permutation(self.batch_size)
+            for start in range(0, self.batch_size, self.minibatch_size):
+                batch = order[start : start + self.minibatch_size]
+                _, _, new_log_prob, entropy, new_value = self.model.act(
+                    obs[batch], actions[batch]
+                )
+                log_ratio = new_log_prob - log_probs[batch]
+                ratio = log_ratio.exp()
+                with torch.no_grad():
+                    kl = ((ratio - 1) - log_ratio).mean().item()
+
+                adv = advantages[batch]
+                if p.norm_adv:
+                    adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+                policy_loss = torch.max(
+                    -adv * ratio, -adv * ratio.clamp(1 - clip, 1 + clip)
+                ).mean()
+
+                error = (new_value - returns[batch]) ** 2
+                if p.clip_vloss:
+                    clipped = values[batch] + (new_value - values[batch]).clamp(
+                        -clip, clip
+                    )
+                    error = torch.max(error, (clipped - returns[batch]) ** 2)
+                value_loss = 0.5 * error.mean()
+
+                loss = policy_loss - ent * entropy.mean() + vf * value_loss
+                self.optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(self.model.parameters(), p.max_grad_norm)
+                self.optimizer.step()
+            if p.target_kl is not None and kl > p.target_kl:
+                break
+
+        return {
+            "loss/policy": policy_loss.item(),
+            "loss/value": value_loss.item(),
+            "loss/entropy": entropy.mean().item(),
+            "loss/kl": kl,
+        }
+
+    def step(self) -> dict[str, float]:
+        if self.next_obs is None:
+            self._restart()
+        p, started = self.params, time.perf_counter()
+        progress = self.iteration / self.iterations
+        if p.anneal_lr:
+            self.optimizer.param_groups[0]["lr"] = (1 - progress) * p.learning_rate
+        ent = decayed(p.ent_coef, p.ent_decay_factor, progress, p.ent_decay)
+        vf = decayed(p.vf_coef, p.vf_decay_factor, progress, p.vf_decay)
+        clip = decayed(p.clip_coef, p.clip_decay_factor, progress, p.clip_decay)
+
+        self._collect()
+        metrics = self._update(*self._advantages(), clip, ent, vf)
+        self.iteration += 1
+        metrics["speed/steps_per_second"] = self.batch_size / (
+            time.perf_counter() - started
+        )
+        if self.returns:
+            metrics["episode/return"] = sum(self.returns) / len(self.returns)
+        return metrics
+
+    # --- resume ----------------------------------------------------------
+
+    def snapshot(self) -> dict:
+        state = {
+            "model_config": self.model.config,
+            "model": self.model.state_dict(),
+            "optimizer": self.optimizer.state_dict(),
+            "rng": self.rng.bit_generator.state,
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state() if "cuda" in self.device else None,
+            "protocol": self.protocol.state_dict(),
+            "returns": list(self.returns),
+            "return_stats": self.return_stats.state_dict(),
+            "value_stats": self.value_stats.state_dict(),
+            "global_step": self.global_step,
+            "iteration": self.iteration,
+        }
+        # Simulator state is not saved, so both sides continue from fresh episodes.
+        self._restart()
+        return state
+
+    def restore(self, state: dict) -> None:
+        self.model.load_state_dict(state["model"])
+        self.optimizer.load_state_dict(state["optimizer"])
+        self.rng.bit_generator.state = state["rng"]
+        torch.set_rng_state(state["torch_rng"].cpu())
+        if state["cuda_rng"] is not None and "cuda" in self.device:
+            torch.cuda.set_rng_state(state["cuda_rng"].cpu())
+        self.protocol.load_state_dict(state["protocol"])
+        self.returns = deque(state["returns"], maxlen=50)
+        self.return_stats.load_state_dict(state["return_stats"])
+        self.value_stats.load_state_dict(state["value_stats"])
+        self.global_step = state["global_step"]
+        self.iteration = state["iteration"]
+        self._restart()

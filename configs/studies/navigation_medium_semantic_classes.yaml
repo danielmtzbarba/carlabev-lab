@@ -1,0 +1,38 @@
+# Medium-difficulty semantic class ablation that isolates semantic observation granularity while holding temporal fusion and FOV anchor fixed.
+study_id: navigation_medium_semantic_classes
+base:
+  env:
+    action_profile_id: discrete9_v1
+    reward_profile_id: carl_base_v1
+    obs_mode: bev_semantic
+    semantic_mask_ch: binary
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: true
+  algorithm: {name: ppo}
+  train:
+    name: random_navigation
+    params: {difficulty: medium}
+  eval:
+    protocols:
+    - name: random_navigation
+      params: {difficulty: medium}
+  tags: [medium, semantic_classes, binary]
+experiments:
+  exp_1: {}
+  exp_2:
+    env: {semantic_mask_ch: 2-class}
+    tags: [medium, semantic_classes, 2-class]
+  exp_3:
+    env: {semantic_mask_ch: 4-class}
+    tags: [medium, semantic_classes, 4-class]
+  exp_4:
+    env: {semantic_mask_ch: 5-class}
+    tags: [medium, semantic_classes, 5-class]
+  exp_5:
+    env: {semantic_mask_ch: 6-class}
+    tags: [medium, semantic_classes, 6-class]
+  exp_6:
+    env: {semantic_mask_ch: 7-class}
+    tags: [medium, semantic_classes, 7-class]

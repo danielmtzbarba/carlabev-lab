@@ -1,0 +1,85 @@
+"""Command table for the refactored CLI. Adding a command means adding a row."""
+
+import importlib
+import sys
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Command:
+    help: str
+    phase: int
+    target: str | None = None
+
+
+COMMANDS: dict[str, Command] = {
+    "config list": Command(
+        "List studies and experiments",
+        1,
+        "carlabev_lab.cli.config_commands:list_studies",
+    ),
+    "config show": Command(
+        "Print a resolved run specification", 1, "carlabev_lab.cli.config_commands:show"
+    ),
+    "config validate": Command(
+        "Validate every study against the simulator",
+        1,
+        "carlabev_lab.cli.config_commands:validate",
+    ),
+    "train": Command(
+        "Train or resume one experiment and seed", 2, "carlabev_lab.cli.train:main"
+    ),
+    "eval": Command(
+        "Evaluate a policy and write one row per episode",
+        2,
+        "carlabev_lab.cli.evaluate:main",
+    ),
+    "report aggregate": Command(
+        "Intervals across seeds from episode files",
+        2,
+        "carlabev_lab.cli.report:aggregate",
+    ),
+    "report tables": Command("Export summary tables", 2),
+    "report curves": Command("Export learning curves and convergence", 3),
+    "scene build": Command("Build a scene library with splits", 3),
+    "scene verify": Command("Check split disjointness and replay", 3),
+    "scene freeze": Command("Version and lock a scene library", 3),
+    "data record": Command("Record rollouts and reference actions", 3),
+    "data stats": Command("Summarise a recorded dataset", 3),
+    "tune run": Command("Search hyperparameters on tuning data", 3),
+    "tune freeze": Command("Export chosen hyperparameters", 3),
+    "bench throughput": Command("Measure steps per second by level", 3),
+}
+
+
+def usage() -> str:
+    width = max(map(len, COMMANDS))
+    rows = [
+        f"  drl {name:<{width}}  {command.help}" for name, command in COMMANDS.items()
+    ]
+    return "Usage:\n" + "\n".join(rows)
+
+
+def resolve(argv: list[str]) -> tuple[str, list[str]]:
+    for size in (2, 1):
+        name = " ".join(argv[:size])
+        if len(argv) >= size and name in COMMANDS:
+            return name, argv[size:]
+    raise SystemExit(f"Unknown command: {' '.join(argv)}\n\n{usage()}")
+
+
+def main(argv: list[str] | None = None) -> object:
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] in {"-h", "--help"}:
+        print(usage())
+        return None
+    name, rest = resolve(args)
+    command = COMMANDS[name]
+    if command.target is None:
+        raise SystemExit(f"drl {name}: not implemented yet (phase {command.phase})")
+    module, function = command.target.split(":")
+    return getattr(importlib.import_module(module), function)(rest)
+
+
+if __name__ == "__main__":
+    main()

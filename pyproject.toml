@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
+packages = ["src/carlabev_lab"]
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -22,30 +22,20 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-    "carlabev==0.9.0",
-    "dotenv>=0.9.9",
-    "moviepy>=2.2.1",
+    "carlabev==0.9.1",
+    "gymnasium",
     "numpy>=2.3.1",
-    "opencv-python>=4.11.0.86",
     "pandas>=2.3.1",
-    "pillow>=11.3.0",
     "pydantic>=2.11.7",
-    "scipy>=1.16.0",
+    "pyyaml",
+    "rliable==1.2.0",
     "setuptools==80",
-    "stable-baselines3>=2.6.0",
     "tensorboard>=2.20.0",
     "torch>=2.7.1",
-    "torchvision>=0.22.1",
-    "tyro>=0.9.26",
-    "jupyter",
-    "seaborn",
-    "optuna>=4.7.0",
-    "plotly>=6.5.2",
-    "scikit-learn>=1.8.0",
 ]
 
 [project.scripts]
-drl = "src.carlabev_lab.cli.main:main"
+drl = "carlabev_lab.cli.app:main"
 
 [dependency-groups]
 dev = [
@@ -56,7 +46,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = ["src"]
 markers = [
     "unit: fast isolated tests",
     "integration: multi-module local integration",

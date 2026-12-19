@@ -1,0 +1,39 @@
+"""The fixed list of episodes an evaluation plays, independent of the training seed."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from carlabev_lab.config.spec import ProtocolRef
+from carlabev_lab.envs.protocols import build_protocol
+from carlabev_lab.tracking.seeding import validate_seed
+
+EVALUATION_SEED = 20_000
+
+
+@dataclass(frozen=True)
+class Episode:
+    index: int
+    suite: str
+    seed: int
+    options: dict
+
+    @property
+    def scenario(self) -> str:
+        options = self.options
+        if options.get("config_file"):
+            return Path(options["config_file"]).stem
+        return str(options.get("scenario_preset_id") or options.get("scene"))
+
+
+def episode_list(
+    protocols: list[ProtocolRef], *, count: int, seed: int = EVALUATION_SEED
+) -> list[Episode]:
+    validate_seed(seed, "evaluation")
+    episodes = []
+    for position, ref in enumerate(protocols):
+        suite = f"{position}:{ref.name}"
+        protocol = build_protocol(ref, seed=seed, key=suite, num_envs=1)
+        for index in range(count):
+            seeds, options = protocol.reset_args([True])
+            episodes.append(Episode(index, suite, seeds[0], options["per_slot"][0]))
+    return episodes

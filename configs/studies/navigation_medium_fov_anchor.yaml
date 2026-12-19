@@ -1,0 +1,27 @@
+# Focused navigation ablation at medium traffic difficulty that isolates the effect of centered versus lookahead FOV anchoring.
+study_id: navigation_medium_fov_anchor
+base:
+  env:
+    action_profile_id: discrete9_v1
+    reward_profile_id: carl_base_v1
+    obs_mode: bev_semantic
+    semantic_mask_ch: 4-class
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: true
+  algorithm: {name: ppo}
+  train:
+    name: random_navigation
+    params: {difficulty: medium}
+  eval:
+    protocols:
+    - name: random_navigation
+      params: {difficulty: medium}
+  tags: [medium, fov_anchor, stack, center]
+experiments:
+  exp_1: {}
+  exp_2:
+    env:
+      ego_anchor: [0.5, 0.75]
+    tags: [medium, fov_anchor, stack, lookahead_75]

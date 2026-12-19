@@ -1,0 +1,51 @@
+# Scenario-focused study for structured edge-case evaluation and training around curated hazardous situations.
+study_id: high_risk
+base:
+  env:
+    action_profile_id: discrete9_v1
+    reward_profile_id: carl_base_v1
+    obs_mode: bev_semantic
+    semantic_mask_ch: 6-class
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: true
+  algorithm: {name: ppo}
+  train:
+    name: scenario_catalog
+    params:
+      files: [assets/scenes/jaywalk-*.json]
+      order: random
+      vary: true
+  eval:
+    protocols:
+    - name: scenario_catalog
+      params:
+        files: [assets/scenes/jaywalk-*.json, assets/scenes/leadbrake-*.json, assets/scenes/redlightrunner-*.json]
+        order: cycle
+        vary: false
+  tags: [edge-case, jaywalk]
+experiments:
+  exp_1: {}
+  exp_2:
+    train:
+      params:
+        files: [assets/scenes/leadbrake-*.json]
+    tags: [edge-case, lead-brake]
+  exp_3:
+    train:
+      params:
+        files: [assets/scenes/redlightrunner-*.json]
+    tags: [edge-case, red-light]
+  exp_4:
+    train:
+      params:
+        files: [assets/scenes/jaywalk-*.json, assets/scenes/leadbrake-*.json, assets/scenes/redlightrunner-*.json]
+    tags: [edge-case, all-scenarios]
+  exp_5:
+    env:
+      ego_anchor: [0.5, 0.75]
+    train:
+      params:
+        files: [assets/scenes/jaywalk-*.json, assets/scenes/leadbrake-*.json, assets/scenes/redlightrunner-*.json]
+    tags: [edge-case, all-scenarios, lookahead_75]
