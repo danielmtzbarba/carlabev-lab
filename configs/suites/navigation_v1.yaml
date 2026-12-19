@@ -1,0 +1,30 @@
+suite_id: navigation_v1
+version: "1"
+
+env:
+  map_name: Town01
+  size: 128
+  fps: 60
+  traffic_enabled: true
+
+splits:
+  train:
+    episodes_per_profile: 250
+  tuning:
+    episodes_per_profile: 50
+  eval:
+    episodes_per_profile: 100
+
+profiles:
+  - id: easy
+    family: navigation
+    difficulty_preset_id: easy
+  - id: medium
+    family: navigation
+    difficulty_preset_id: medium
+  - id: hard
+    family: navigation
+    difficulty_preset_id: hard
+  - id: no_traffic
+    family: navigation
+    difficulty_preset_id: no_traffic

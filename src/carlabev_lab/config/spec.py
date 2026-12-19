@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Spec(BaseModel):
@@ -12,6 +12,22 @@ class WrapperRef(Spec):
 
     target: str
     params: dict[str, Any] = Field(default_factory=dict)
+
+
+class SceneLibrarySpec(Spec):
+    """Explicit scene-library settings forwarded to `CarlaBEV.config.EnvConfig`."""
+
+    enabled: bool = False
+    path: str | None = None
+    read_only: bool = True
+    require_hit: bool = True
+    generator_version: str | None = None
+
+    @model_validator(mode="after")
+    def _path_required_when_enabled(self):
+        if self.enabled and not self.path:
+            raise ValueError("scene_library.path is required when enabled=True")
+        return self
 
 
 class EnvSpec(Spec):
@@ -34,6 +50,7 @@ class EnvSpec(Spec):
     scenes_path: str = "assets/scenes"
     route_direction_metrics: bool = True
     vector: Literal["sync", "async"] = "sync"
+    scene_library: SceneLibrarySpec = Field(default_factory=SceneLibrarySpec)
     wrappers: list[WrapperRef] = Field(default_factory=list)
 
 
@@ -61,3 +78,20 @@ class RunSpec(Spec):
     train: ProtocolRef
     eval: EvalSpec
     tags: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _strict_library_protocols(self):
+        protocols = (self.train, *self.eval.protocols)
+        if not any(ref.name == "library" for ref in protocols):
+            return self
+        lib = self.env.scene_library
+        if not lib.enabled or not lib.path:
+            raise ValueError(
+                "library protocol requires env.scene_library.enabled=True and a path"
+            )
+        if "exploratory" not in self.tags and not (lib.read_only and lib.require_hit):
+            raise ValueError(
+                "library protocol requires read_only=True and require_hit=True "
+                "(add tag 'exploratory' to opt out)"
+            )
+        return self
