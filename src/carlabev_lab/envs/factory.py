@@ -1,6 +1,7 @@
 import importlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import gymnasium as gym
@@ -75,6 +76,18 @@ def _wrapper(ref: WrapperRef):
     return getattr(importlib.import_module(module), name)
 
 
+def _build_slot_env(
+    slot: int,
+    cfg: RunConfig,
+    evaluation: bool,
+    wrappers: tuple[WrapperRef, ...],
+) -> gym.Env:
+    env = make_carlabev_env(slot, cfg, evaluation)()
+    for ref in wrappers:
+        env = _wrapper(ref)(env, **ref.params)
+    return SlotOptions(env, slot)
+
+
 def build_vector_env(
     spec: EnvSpec,
     *,
@@ -85,19 +98,18 @@ def build_vector_env(
 ) -> gym.vector.VectorEnv:
     """Same per-env chain as `CarlaBEV.envs.make_env`, plus the lab wrappers."""
     cfg = run_config(spec, num_envs=num_envs, seed=seed, video=video)
-
-    def factory(slot: int):
-        thunk = make_carlabev_env(slot, cfg, evaluation)
-
-        def build() -> gym.Env:
-            env = thunk()
-            for ref in spec.wrappers:
-                env = _wrapper(ref)(env, **ref.params)
-            return SlotOptions(env, slot)
-
-        return build
-
+    wrappers = tuple(spec.wrappers)
+    factories = [
+        partial(_build_slot_env, slot, cfg, evaluation, wrappers)
+        for slot in range(num_envs)
+    ]
+    if spec.vector == "async":
+        return gym.vector.AsyncVectorEnv(
+            factories,
+            autoreset_mode=gym.vector.AutoresetMode.DISABLED,
+            context="spawn",
+        )
     return gym.vector.SyncVectorEnv(
-        [factory(slot) for slot in range(num_envs)],
+        factories,
         autoreset_mode=gym.vector.AutoresetMode.DISABLED,
     )

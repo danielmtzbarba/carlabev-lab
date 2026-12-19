@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,6 +33,7 @@ class EnvSpec(Spec):
     max_episode_duration_s: float | None = None
     scenes_path: str = "assets/scenes"
     route_direction_metrics: bool = True
+    vector: Literal["sync", "async"] = "sync"
     wrappers: list[WrapperRef] = Field(default_factory=list)
 
 
