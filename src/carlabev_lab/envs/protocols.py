@@ -23,6 +23,7 @@ from CarlaBEV.config import (
 )
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from carlabev_lab.config.scenes import SplitName, load_manifest
 from carlabev_lab.config.spec import ProtocolRef
 from carlabev_lab.core.registry import Registry
 from carlabev_lab.envs.curriculum import Curriculum
@@ -196,6 +197,39 @@ class ScenarioCatalog(ResetProtocol):
                 parameters=dict(scenario.parameters),
             )
         )
+
+
+@PROTOCOLS.register("library")
+class LibraryProtocol(ResetProtocol):
+    """Draw episodes strictly from a versioned scene-library manifest split."""
+
+    class Params(Params):
+        manifest: str
+        split: SplitName
+        order: Literal["shuffled", "sequential"] = "sequential"
+        vary: bool = False
+
+    def __init__(self, params: Params, **kwargs):
+        super().__init__(params, **kwargs)
+        manifest = load_manifest(Path(params.manifest))
+        self.manifest_path = Path(params.manifest)
+        self.suite_id = manifest.suite_id
+        self.entries = list(manifest.splits.get(params.split, []))
+        if not self.entries:
+            raise ValueError(
+                f"Manifest {params.manifest!r} has no entries for split {params.split!r}"
+            )
+
+    def options(self, slot, count, rng):
+        if self.params.order == "sequential":
+            index = (count * len(self.counts) + slot) % len(self.entries)
+            entry = self.entries[index]
+        else:
+            entry = rng.choice(self.entries)
+        opts = dict(entry.options)
+        if self.params.vary:
+            opts["variation_seed"] = rng.randrange(2**31)
+        return opts
 
 
 def build_protocol(
