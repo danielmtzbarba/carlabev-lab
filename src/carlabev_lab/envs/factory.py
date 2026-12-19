@@ -30,6 +30,11 @@ def env_config(spec: EnvSpec) -> EnvConfig:
         for name in ("physics_dt", "max_episode_duration_s")
         if getattr(spec, name) is not None
     }
+    lib = spec.scene_library
+    if lib.path is not None:
+        optional["scene_library_path"] = lib.path
+    if lib.generator_version is not None:
+        optional["scene_library_generator_version"] = lib.generator_version
     return EnvConfig(
         **optional,
         size=spec.size,
@@ -52,8 +57,9 @@ def env_config(spec: EnvSpec) -> EnvConfig:
         scenes_path=spec.scenes_path,
         route_direction_metrics_enabled=spec.route_direction_metrics,
         render_mode="rgb_array",
-        scene_library_enabled=False,
-        scene_library_read_only=True,
+        scene_library_enabled=lib.enabled,
+        scene_library_read_only=lib.read_only,
+        scene_library_require_hit=lib.enabled and lib.require_hit,
     )
 
 

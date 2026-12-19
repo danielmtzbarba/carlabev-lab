@@ -38,4 +38,11 @@ class RunDirectory:
         self.episodes.mkdir()
         payload = {"seed": seed, **settings, "spec": spec.model_dump(mode="json")}
         self.config.write_text(yaml.safe_dump(payload, sort_keys=False))
-        write_provenance(self.provenance, repo)
+        files: dict[str, Path] = {}
+        if spec.env.scene_library.enabled and spec.env.scene_library.path:
+            files["scene_library"] = Path(spec.env.scene_library.path)
+        for ref in (spec.train, *spec.eval.protocols):
+            if ref.name == "library" and "manifest" in ref.params:
+                split = ref.params.get("split", "unknown")
+                files[f"manifest:{split}"] = Path(ref.params["manifest"])
+        write_provenance(self.provenance, repo, files=files)
