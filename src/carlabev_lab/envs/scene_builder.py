@@ -13,6 +13,7 @@ from CarlaBEV.config import (
     build_random_navigation_options,
 )
 from CarlaBEV.envs.carlabev import CarlaBEV
+from CarlaBEV.src.managers.scene_library import SceneLibraryMissError
 
 from carlabev_lab.config.scenes import (
     ManifestEntry,
@@ -186,3 +187,36 @@ def verify_strict_replay(
     finally:
         env.close()
     return checked
+
+
+def verify_strict_miss_rejected(db_path: Path, manifest: SceneManifest) -> bool:
+    """Confirm strict read-only + require-hit mode rejects uncached scenes loudly."""
+    cfg = _builder_env_config(
+        manifest.env.model_copy(
+            update={"generator_version": manifest.generator_version}
+        ),
+        db_path=db_path,
+        read_only=True,
+        require_hit=True,
+    )
+    env = CarlaBEV(cfg)
+    try:
+        try:
+            env.reset(
+                seed=2_147_483_640,
+                options={
+                    "scene": "rdm",
+                    "difficulty_preset_id": "hard",
+                    "scene_seed": 2_147_483_640,
+                    "route_seed": 2_147_483_639,
+                    "traffic_seed": 2_147_483_638,
+                    "scenario_seed": 2_147_483_637,
+                },
+            )
+        except SceneLibraryMissError:
+            return True
+        raise RuntimeError(
+            "Strict require-hit mode did not raise SceneLibraryMissError on an uncached scene"
+        )
+    finally:
+        env.close()

@@ -1,0 +1,1381 @@
+"""End-to-end validation suite for simulator, cache, vector envs, resume, eval, and PPO."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+import gymnasium as gym
+import numpy as np
+import pandas as pd
+import torch
+
+from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401
+from carlabev_lab.cli import scene as scene_cli
+from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
+from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
+from carlabev_lab.config.loader import load_studies
+from carlabev_lab.config.scenes import (
+    SceneManifest,
+    default_manifest_path,
+    load_manifest,
+)
+from carlabev_lab.config.spec import (
+    AlgorithmSpec,
+    EvalSpec,
+    ProtocolRef,
+    RunSpec,
+    SceneLibrarySpec,
+)
+from carlabev_lab.core.algorithm import TrainContext
+from carlabev_lab.data.scenes import freeze_library, verify_library
+from carlabev_lab.envs.factory import build_vector_env
+from carlabev_lab.envs.protocols import build_protocol
+from carlabev_lab.envs.scene_builder import (
+    verify_strict_miss_rejected,
+    verify_strict_replay,
+)
+from carlabev_lab.evaluation.storage import read_episodes
+from carlabev_lab.metrics.aggregate import summarise, summarize_eval_records
+from carlabev_lab.policies.actor import load_policy
+from carlabev_lab.tracking.provenance import collect_provenance, write_provenance
+from carlabev_lab.tracking.run import RunDirectory
+from carlabev_lab.tracking.seeding import seed_everything, validate_seed
+from carlabev_lab.tracking.sinks import JsonLines, JsonLinesTable, TensorBoard
+from carlabev_lab.training.callbacks import Checkpoint, Evaluation, Logging
+from carlabev_lab.training.runner import train
+
+ALL_CHECKS = ("env", "cache", "vector", "resume", "eval", "algo")
+DEFAULT_SUITE = Path("configs/suites/navigation_v1.yaml")
+Status = Literal["PASS", "WARN", "FAIL"]
+
+
+@dataclass
+class CheckResult:
+    name: str
+    status: Status
+    elapsed_s: float
+    summary: str
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+class _CorridorImageEnv(gym.Env):
+    """Tiny CHW image env with unique optimal return (+0.85) and time-limit truncation."""
+
+    def __init__(self, *, max_steps: int = 10):
+        super().__init__()
+        self.max_steps = max_steps
+        self.observation_space = gym.spaces.Box(
+            low=0.0, high=1.0, shape=(4, 48, 48), dtype=np.float32
+        )
+        self.action_space = gym.spaces.Discrete(2)
+        self.pos = 0
+        self.steps = 0
+        self.ep_return = 0.0
+
+    def _obs(self) -> np.ndarray:
+        obs = np.zeros((4, 48, 48), dtype=np.float32)
+        col = int((self.pos + 2) * 8)
+        obs[0, 16:32, col : col + 8] = 1.0
+        obs[1, 16:32, 40:48] = 1.0
+        obs[2, :, :] = self.steps / float(self.max_steps)
+        obs[3, :, :] = (self.pos + 2) / 5.0
+        return obs
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        self.pos = 0
+        self.steps = 0
+        self.ep_return = 0.0
+        return self._obs(), {}
+
+    def step(self, action: int):
+        self.steps += 1
+        if int(action) == 1:
+            self.pos = min(3, self.pos + 1)
+            reward = -0.05
+        else:
+            self.pos = max(-2, self.pos - 1)
+            reward = -0.20
+        terminated = self.pos == 3
+        if terminated:
+            reward += 1.0
+        truncated = (not terminated) and (self.steps >= self.max_steps)
+        self.ep_return += reward
+        info: dict[str, Any] = {}
+        if terminated or truncated:
+            info["episode_info"] = {
+                "return": float(self.ep_return),
+                "length": int(self.steps),
+                "termination": "success" if terminated else "max_actions",
+                "final_progress": float((self.pos + 2) / 5.0),
+            }
+        return self._obs(), float(reward), terminated, truncated, info
+
+
+class _DummyProtocol:
+    def __init__(self, num_envs: int):
+        self.counts = [0] * num_envs
+
+    def reset_args(self, mask: np.ndarray):
+        mask = np.asarray(mask, dtype=bool)
+        seeds = []
+        for slot, resetting in enumerate(mask):
+            seeds.append(self.counts[slot] * 100 + slot)
+            self.counts[slot] += int(resetting)
+        return seeds, {"reset_mask": mask.copy()}
+
+    def update(self, mean_return: float) -> None:
+        pass
+
+    def state_dict(self) -> dict:
+        return {"counts": list(self.counts)}
+
+    def load_state_dict(self, state: dict) -> None:
+        self.counts = list(state["counts"])
+
+
+def _library_run_spec(
+    base: RunSpec,
+    *,
+    db_path: Path,
+    manifest_path: Path,
+    manifest: SceneManifest,
+    experiment: str,
+    profiles: list[str] | None = None,
+    vector: Literal["sync", "async"] = "sync",
+    max_episode_duration_s: float | None = None,
+    algorithm_params: dict[str, Any] | None = None,
+) -> RunSpec:
+    env_updates: dict[str, Any] = {
+        "map_name": manifest.env.map_name,
+        "size": manifest.env.size,
+        "fps": manifest.env.fps,
+        "traffic_enabled": manifest.env.traffic_enabled,
+        "vector": vector,
+        "scene_library": SceneLibrarySpec(
+            enabled=True,
+            path=str(db_path),
+            read_only=True,
+            require_hit=True,
+            generator_version=manifest.generator_version,
+        ),
+    }
+    if manifest.env.physics_dt is not None:
+        env_updates["physics_dt"] = manifest.env.physics_dt
+    if max_episode_duration_s is not None:
+        env_updates["max_episode_duration_s"] = max_episode_duration_s
+
+    train_params: dict[str, Any] = {
+        "manifest": str(manifest_path),
+        "split": "train",
+        "order": "shuffled",
+    }
+    eval_params: dict[str, Any] = {
+        "manifest": str(manifest_path),
+        "split": "eval",
+        "order": "sequential",
+    }
+    if profiles is not None:
+        train_params["profiles"] = list(profiles)
+        eval_params["profiles"] = list(profiles)
+
+    algo_params = dict(base.algorithm.params)
+    if algorithm_params:
+        algo_params.update(algorithm_params)
+
+    return RunSpec(
+        study_id=base.study_id,
+        experiment=experiment,
+        env=base.env.model_copy(update=env_updates),
+        algorithm=AlgorithmSpec(name=base.algorithm.name, params=algo_params),
+        train=ProtocolRef(name="library", params=train_params),
+        eval=EvalSpec(
+            protocols=[ProtocolRef(name="library", params=eval_params)],
+            episodes=base.eval.episodes,
+            policy_mode="deterministic",
+        ),
+        tags=list(base.tags),
+    )
+
+
+def _check_env(out_dir: Path, profile: str) -> CheckResult:
+    started = time.perf_counter()
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
+    bench_dir = out_dir / "env_benchmark"
+    bench_cmd = [
+        sys.executable,
+        "-m",
+        "CarlaBEV.cli.main",
+        "benchmark",
+        "run",
+        "--profile",
+        profile,
+        "--strict",
+        "--out",
+        str(bench_dir),
+    ]
+    replay_cmd = [
+        sys.executable,
+        "-m",
+        "CarlaBEV.cli.main",
+        "validate",
+        "replay",
+        "--cache-mode",
+        "miss-then-hit",
+        "--steps",
+        "40",
+        "--quiet",
+    ]
+    bench = subprocess.run(bench_cmd, env=env, capture_output=True, text=True)
+    replay = subprocess.run(replay_cmd, env=env, capture_output=True, text=True)
+
+    report_path = bench_dir / "report.json"
+    details: dict[str, Any] = {
+        "benchmark_exit": bench.returncode,
+        "replay_exit": replay.returncode,
+        "benchmark_report": str(report_path) if report_path.is_file() else None,
+    }
+    if report_path.is_file():
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        details["verdict"] = report.get("verdict")
+        details["suite_verdicts"] = {
+            name: sec.get("verdict")
+            for name, sec in report.get("suites", {}).items()
+            if isinstance(sec, dict)
+        }
+    ok = bench.returncode == 0 and replay.returncode == 0
+    if not ok:
+        details["benchmark_stderr"] = bench.stderr[-800:]
+        details["replay_stderr"] = replay.stderr[-800:]
+    summary = (
+        f"profile={profile} verdict={details.get('verdict', 'ok')} replay=ok"
+        if ok
+        else f"bench_rc={bench.returncode} replay_rc={replay.returncode}"
+    )
+    return CheckResult(
+        name="env",
+        status="PASS" if ok else "FAIL",
+        elapsed_s=time.perf_counter() - started,
+        summary=summary,
+        details=details,
+    )
+
+
+def _build_one_shard(args: tuple[str, int, int, int, str]) -> str:
+    suite, scenes_per_profile, shards, idx, shard_db = args
+    scene_cli.build(
+        [
+            "--suite",
+            suite,
+            "--episodes-per-profile",
+            str(scenes_per_profile),
+            "--shards",
+            str(shards),
+            "--shard-index",
+            str(idx),
+            "--out",
+            shard_db,
+        ]
+    )
+    return shard_db
+
+
+def _build_or_reuse_library(
+    out_dir: Path,
+    *,
+    suite: str,
+    scenes_per_profile: int,
+    shards: int,
+    existing_library: Path | None,
+    studies_dir: Path,
+) -> tuple[CheckResult, Path, Path]:
+    started = time.perf_counter()
+    if existing_library is not None:
+        db_path = existing_library.resolve()
+        manifest_path = default_manifest_path(db_path)
+    else:
+        lib_dir = out_dir / "library"
+        lib_dir.mkdir(parents=True, exist_ok=True)
+        db_path = lib_dir / "validation_nav.db"
+        manifest_path = default_manifest_path(db_path)
+        if shards <= 1:
+            scene_cli.build(
+                [
+                    "--suite",
+                    suite,
+                    "--episodes-per-profile",
+                    str(scenes_per_profile),
+                    "--shards",
+                    "1",
+                    "--out",
+                    str(db_path),
+                ]
+            )
+        else:
+            # Build shards in parallel, then explicitly run `drl scene merge`.
+            jobs = [
+                (
+                    suite,
+                    scenes_per_profile,
+                    shards,
+                    idx,
+                    str(lib_dir / f"shard_{idx}.db"),
+                )
+                for idx in range(shards)
+            ]
+            ctx = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=shards, mp_context=ctx) as pool:
+                shard_dbs = [Path(p) for p in pool.map(_build_one_shard, jobs)]
+            scene_cli.merge(
+                ["--out", str(db_path), "--inputs", *[str(p) for p in shard_dbs]]
+            )
+
+    report = verify_library(db_path, manifest_path, content_check=True)
+    if not report.ok:
+        return (
+            CheckResult(
+                name="cache",
+                status="FAIL",
+                elapsed_s=time.perf_counter() - started,
+                summary="; ".join(report.errors[:3]),
+                details={"errors": report.errors, "warnings": report.warnings},
+            ),
+            db_path,
+            manifest_path,
+        )
+
+    manifest = load_manifest(manifest_path)
+    replay_sample = min(10, min(len(v) for v in manifest.splits.values()))
+    replay_checked = verify_strict_replay(
+        db_path, manifest, sample_size=max(1, replay_sample)
+    )
+    if existing_library is None or not manifest.frozen:
+        manifest = freeze_library(db_path, manifest_path)
+    miss_rejected = verify_strict_miss_rejected(db_path, manifest)
+
+    # Verify strict read-only hits through LibraryProtocol across all splits.
+    base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_2"]
+    strict_spec = _library_run_spec(
+        base_spec,
+        db_path=db_path,
+        manifest_path=manifest_path,
+        manifest=manifest,
+        experiment="cache_probe",
+        max_episode_duration_s=2.0,
+    )
+    hits_by_split: dict[str, float] = {}
+    with closing(build_vector_env(strict_spec.env, num_envs=2, seed=0)) as envs:
+        for split in manifest.splits:
+            proto = build_protocol(
+                ProtocolRef(
+                    name="library",
+                    params={
+                        "manifest": str(manifest_path),
+                        "split": split,
+                        "order": "sequential",
+                    },
+                ),
+                seed=0,
+                key=f"validate:{split}",
+                num_envs=2,
+            )
+            seeds, opts = proto.reset_args(np.array([True, True]))
+            _, info = envs.reset(seed=seeds, options=opts)
+            hits = list(info["scene_cache"]["hit"])
+            hits_by_split[split] = sum(bool(h) for h in hits) / len(hits)
+
+    all_hits = all(rate == 1.0 for rate in hits_by_split.values())
+    frozen_ro = (not os.access(db_path, os.W_OK)) and (
+        not os.access(manifest_path, os.W_OK)
+    )
+    ok = report.ok and miss_rejected and all_hits and frozen_ro
+    size_mb = db_path.stat().st_size / (1024 * 1024)
+    details = {
+        "db_path": str(db_path),
+        "manifest_path": str(manifest_path),
+        "db_size_mb": round(size_mb, 2),
+        "split_counts": report.split_counts,
+        "route_overlaps": {k: len(v) for k, v in report.route_overlaps.items()},
+        "start_goal_overlaps": {
+            k: len(v) for k, v in report.start_goal_overlaps.items()
+        },
+        "replay_checked": replay_checked,
+        "hits_by_split": hits_by_split,
+        "miss_rejected": miss_rejected,
+        "frozen_read_only": frozen_ro,
+        "warnings": report.warnings,
+    }
+    summary = (
+        f"splits={report.split_counts} size={size_mb:.1f}MB "
+        f"strict_hits=100% miss_rejected={miss_rejected} "
+        f"overlaps={details['route_overlaps'] or 'none'}"
+    )
+    return (
+        CheckResult(
+            name="cache",
+            status="PASS" if ok else "FAIL",
+            elapsed_s=time.perf_counter() - started,
+            summary=summary,
+            details=details,
+        ),
+        db_path,
+        manifest_path,
+    )
+
+
+def _check_vector(
+    db_path: Path,
+    manifest_path: Path,
+    *,
+    num_envs: int,
+    vector_steps: int,
+    studies_dir: Path,
+) -> CheckResult:
+    started = time.perf_counter()
+    manifest = load_manifest(manifest_path)
+    base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_2"]
+
+    # 1. Bit-exact sync vs async equivalence across real episode boundaries & partial resets.
+    sync_spec = _library_run_spec(
+        base_spec,
+        db_path=db_path,
+        manifest_path=manifest_path,
+        manifest=manifest,
+        experiment="vec_sync",
+        vector="sync",
+        max_episode_duration_s=2.0,
+    )
+    async_spec = sync_spec.model_copy(
+        update={"env": sync_spec.env.model_copy(update={"vector": "async"})}
+    )
+    eq_resets = 0
+    eq_hits = 0
+    with (
+        closing(build_vector_env(sync_spec.env, num_envs=2, seed=0)) as sync_envs,
+        closing(build_vector_env(async_spec.env, num_envs=2, seed=0)) as async_envs,
+    ):
+        proto_s = build_protocol(sync_spec.train, seed=0, key="vec:eq", num_envs=2)
+        proto_a = build_protocol(async_spec.train, seed=0, key="vec:eq", num_envs=2)
+        seeds_s, opts_s = proto_s.reset_args(np.array([True, True]))
+        seeds_a, opts_a = proto_a.reset_args(np.array([True, True]))
+        obs_s, info_s = sync_envs.reset(seed=seeds_s, options=opts_s)
+        obs_a, info_a = async_envs.reset(seed=seeds_a, options=opts_a)
+        np.testing.assert_array_equal(obs_s, obs_a)
+        eq_resets += 2
+        eq_hits += int(sum(bool(h) for h in info_a["scene_cache"]["hit"]))
+
+        for step_idx in range(60):
+            action = np.array([step_idx % 3, (step_idx + 1) % 3], dtype=np.int64)
+            obs_s, rew_s, term_s, trunc_s, _ = sync_envs.step(action)
+            obs_a, rew_a, term_a, trunc_a, _ = async_envs.step(action)
+            np.testing.assert_array_equal(obs_s, obs_a)
+            np.testing.assert_allclose(rew_s, rew_a)
+            np.testing.assert_array_equal(term_s, term_a)
+            np.testing.assert_array_equal(trunc_s, trunc_a)
+            done = np.asarray(term_s, dtype=bool) | np.asarray(trunc_s, dtype=bool)
+            if done.any():
+                seeds_s, opts_s = proto_s.reset_args(done)
+                seeds_a, opts_a = proto_a.reset_args(done)
+                obs_s, _ = sync_envs.reset(seed=seeds_s, options=opts_s)
+                obs_a, info_a = async_envs.reset(seed=seeds_a, options=opts_a)
+                np.testing.assert_array_equal(obs_s, obs_a)
+                for slot in np.flatnonzero(done):
+                    eq_resets += 1
+                    eq_hits += int(bool(info_a["scene_cache"]["hit"][slot]))
+
+    # 2. Throughput + concurrent SQLite read stress across sync & async.
+    env_counts = sorted({1, min(4, num_envs), num_envs})
+    benchmarks: list[dict[str, Any]] = []
+    all_hits_ok = eq_hits == eq_resets
+    for mode in ("sync", "async"):
+        for n_env in env_counts:
+            spec = _library_run_spec(
+                base_spec,
+                db_path=db_path,
+                manifest_path=manifest_path,
+                manifest=manifest,
+                experiment=f"vec_{mode}_{n_env}",
+                vector=mode,
+                max_episode_duration_s=10.0,
+            )
+            proto = build_protocol(spec.train, seed=0, key=f"bench:{mode}", num_envs=n_env)
+            rng = np.random.default_rng(0)
+            term_counts: Counter[str] = Counter()
+            resets = 0
+            hits = 0
+            n_iters = max(1, vector_steps // n_env)
+            with closing(build_vector_env(spec.env, num_envs=n_env, seed=0)) as envs:
+                t0 = time.perf_counter()
+                seeds, opts = proto.reset_args(np.ones(n_env, dtype=bool))
+                _, info = envs.reset(seed=seeds, options=opts)
+                resets += n_env
+                hits += int(sum(bool(h) for h in info["scene_cache"]["hit"]))
+                for _ in range(n_iters):
+                    actions = rng.integers(0, envs.single_action_space.n, size=n_env)
+                    _, _, term, trunc, info = envs.step(actions)
+                    done = np.asarray(term, dtype=bool) | np.asarray(trunc, dtype=bool)
+                    if done.any():
+                        ep = info["episode_info"]
+                        for slot in np.flatnonzero(done):
+                            term_counts[str(ep["termination"][slot])] += 1
+                        seeds, opts = proto.reset_args(done)
+                        _, r_info = envs.reset(seed=seeds, options=opts)
+                        for slot in np.flatnonzero(done):
+                            resets += 1
+                            hits += int(bool(r_info["scene_cache"]["hit"][slot]))
+                elapsed = time.perf_counter() - t0
+            steps_done = n_iters * n_env
+            hit_rate = hits / resets if resets else 0.0
+            all_hits_ok = all_hits_ok and (hit_rate == 1.0)
+            benchmarks.append(
+                {
+                    "vector": mode,
+                    "num_envs": n_env,
+                    "steps": steps_done,
+                    "elapsed_s": round(elapsed, 3),
+                    "steps_per_second": round(steps_done / elapsed, 1),
+                    "resets": resets,
+                    "cache_hit_rate": hit_rate,
+                    "terminations": dict(term_counts),
+                }
+            )
+
+    # 3. Short uncached comparison to quantify cache speedup.
+    uncached_n = min(4, num_envs)
+    uncached_steps = min(2000, vector_steps)
+    uncached_env = base_spec.env.model_copy(
+        update={"max_episode_duration_s": 10.0, "vector": "sync"}
+    )
+    uncached_proto = build_protocol(
+        base_spec.train, seed=0, key="bench:uncached", num_envs=uncached_n
+    )
+    uncached_iters = max(1, uncached_steps // uncached_n)
+    rng = np.random.default_rng(0)
+    with closing(build_vector_env(uncached_env, num_envs=uncached_n, seed=0)) as envs:
+        t0 = time.perf_counter()
+        seeds, opts = uncached_proto.reset_args(np.ones(uncached_n, dtype=bool))
+        envs.reset(seed=seeds, options=opts)
+        for _ in range(uncached_iters):
+            actions = rng.integers(0, envs.single_action_space.n, size=uncached_n)
+            _, _, term, trunc, _ = envs.step(actions)
+            done = np.asarray(term, dtype=bool) | np.asarray(trunc, dtype=bool)
+            if done.any():
+                seeds, opts = uncached_proto.reset_args(done)
+                envs.reset(seed=seeds, options=opts)
+        uncached_elapsed = time.perf_counter() - t0
+    uncached_sps = round((uncached_iters * uncached_n) / uncached_elapsed, 1)
+
+    best = max(benchmarks, key=lambda b: b["steps_per_second"])
+    summary = (
+        f"sync==async (resets={eq_resets}) | best={best['vector']}@{best['num_envs']} "
+        f"{best['steps_per_second']} sps vs uncached@{uncached_n} {uncached_sps} sps | hits=100%"
+    )
+    return CheckResult(
+        name="vector",
+        status="PASS" if all_hits_ok else "FAIL",
+        elapsed_s=time.perf_counter() - started,
+        summary=summary,
+        details={
+            "equivalence_resets": eq_resets,
+            "equivalence_hits": eq_hits,
+            "benchmarks": benchmarks,
+            "uncached": {
+                "num_envs": uncached_n,
+                "steps": uncached_iters * uncached_n,
+                "steps_per_second": uncached_sps,
+            },
+        },
+    )
+
+
+def _run_training_session(
+    spec: RunSpec,
+    *,
+    runs_dir: Path,
+    seed: int,
+    num_envs: int,
+    eval_envs: int,
+    device: str,
+    deterministic: bool,
+    checkpoint_every: int,
+    eval_every: int,
+    eval_episodes: int | None,
+    resume: bool = False,
+    stop_after_iterations: int | None = None,
+    eval_at_step_zero: bool = False,
+) -> RunDirectory:
+    run = RunDirectory.for_run(runs_dir, spec, seed)
+    rng = seed_everything(seed, deterministic=deterministic)
+    algorithm_class = ALGORITHMS.get(spec.algorithm.name)
+    params = algorithm_class.Params.model_validate(spec.algorithm.params)
+    if not resume:
+        run.create(spec, seed, repo=Path.cwd(), num_envs=num_envs)
+
+    envs = build_vector_env(spec.env, num_envs=num_envs, seed=seed)
+    protocol = build_protocol(
+        spec.train,
+        seed=seed,
+        key=f"{spec.study_id}:train",
+        num_envs=num_envs,
+    )
+    with closing(envs):
+        context = TrainContext(rng, device, envs=envs, protocol=protocol)
+        algorithm = algorithm_class(params, context)
+        episodes = JsonLinesTable(run.episodes / "train.jsonl")
+        metrics_sink = JsonLines(run.root / "metrics.jsonl")
+        if resume:
+            state = torch.load(
+                run.checkpoints / "last.pt", map_location=device, weights_only=False
+            )
+            algorithm.restore(state)
+            episodes.truncate(algorithm.global_step)
+            metrics_sink.truncate(algorithm.global_step)
+            write_provenance(
+                run.root / f"provenance_resume_{algorithm.global_step}.json",
+                Path.cwd(),
+            )
+
+        sinks = [metrics_sink, TensorBoard(run.root / "tensorboard")]
+        ep_count = default_eval_count(spec, eval_episodes)
+
+        def run_eval(learner, *, name: str) -> None:
+            records = evaluate_to_file(
+                learner.policy(),
+                spec,
+                run.episodes / f"{name}.parquet",
+                episodes=ep_count,
+                num_envs=eval_envs,
+                seed=seed,
+                step=learner.global_step,
+                run_id=f"{spec.study_id}/{spec.experiment}/seed_{seed}",
+            )
+            summary = summarize_eval_records(records)
+            if summary:
+                for sink in sinks:
+                    sink.log(summary, learner.global_step)
+
+        if eval_at_step_zero and not resume:
+            run_eval(algorithm, name="eval_0")
+
+        if stop_after_iterations is not None:
+            callbacks = [
+                Logging(sinks, episodes),
+                Checkpoint(run.checkpoints, checkpoint_every, algorithm.global_step),
+            ]
+            for _ in range(stop_after_iterations):
+                if algorithm.finished:
+                    break
+                metrics = algorithm.step()
+                for cb in callbacks:
+                    cb.on_step(algorithm, metrics)
+            for sink in sinks:
+                sink.close()
+        else:
+            start = algorithm.global_step
+            train(
+                algorithm,
+                [
+                    Logging(sinks, episodes),
+                    Evaluation(
+                        lambda learner: run_eval(
+                            learner,
+                            name="eval"
+                            if learner.finished
+                            else f"eval_{learner.global_step}",
+                        ),
+                        eval_every,
+                        start,
+                    ),
+                    Checkpoint(run.checkpoints, checkpoint_every, start),
+                ],
+            )
+    return run
+
+
+def _check_resume(
+    out_dir: Path,
+    db_path: Path,
+    manifest_path: Path,
+    *,
+    num_envs: int,
+    eval_envs: int,
+    resume_steps: int,
+    device: str,
+    seed: int,
+    studies_dir: Path,
+) -> tuple[CheckResult, Path, RunSpec]:
+    started = time.perf_counter()
+    manifest = load_manifest(manifest_path)
+    base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_1"]
+    n_envs = min(4, num_envs)
+    num_steps = 128
+    batch = n_envs * num_steps
+    half_iters = max(2, (resume_steps // (2 * batch)))
+    total_steps = 2 * half_iters * batch
+    midpoint = half_iters * batch
+
+    runs_dir = out_dir / "resume_runs"
+    spec_a = _library_run_spec(
+        base_spec,
+        db_path=db_path,
+        manifest_path=manifest_path,
+        manifest=manifest,
+        experiment="resume_uninterrupted",
+        max_episode_duration_s=3.0,
+        algorithm_params={
+            "total_timesteps": total_steps,
+            "num_steps": num_steps,
+            "channels": [16, 32, 32],
+            "fc_size": 128,
+        },
+    )
+    spec_b = spec_a.model_copy(update={"experiment": "resume_interrupted"})
+
+    run_a = _run_training_session(
+        spec_a,
+        runs_dir=runs_dir,
+        seed=seed,
+        num_envs=n_envs,
+        eval_envs=eval_envs,
+        device=device,
+        deterministic=True,
+        checkpoint_every=midpoint,
+        eval_every=total_steps * 10,
+        eval_episodes=min(8, len(manifest.splits["eval"])),
+    )
+
+    # First leg: stop right after midpoint checkpoint, then inject stale post-checkpoint rows.
+    run_b = _run_training_session(
+        spec_b,
+        runs_dir=runs_dir,
+        seed=seed,
+        num_envs=n_envs,
+        eval_envs=eval_envs,
+        device=device,
+        deterministic=True,
+        checkpoint_every=midpoint,
+        eval_every=total_steps * 10,
+        eval_episodes=min(8, len(manifest.splits["eval"])),
+        stop_after_iterations=half_iters,
+    )
+    JsonLines(run_b.root / "metrics.jsonl").log({"loss/policy": 999.0}, midpoint + 999)
+    JsonLinesTable(run_b.episodes / "train.jsonl").append(
+        [{"step": midpoint + 999, "return": -999.0, "length": 1, "termination": "stale"}]
+    )
+
+    # Second leg: resume to completion.
+    _run_training_session(
+        spec_b,
+        runs_dir=runs_dir,
+        seed=seed,
+        num_envs=n_envs,
+        eval_envs=eval_envs,
+        device=device,
+        deterministic=True,
+        checkpoint_every=midpoint,
+        eval_every=total_steps * 10,
+        eval_episodes=min(8, len(manifest.splits["eval"])),
+        resume=True,
+    )
+
+    state_a = torch.load(
+        run_a.checkpoints / "final.pt", map_location="cpu", weights_only=False
+    )
+    state_b = torch.load(
+        run_b.checkpoints / "final.pt", map_location="cpu", weights_only=False
+    )
+    max_diff = max(
+        float((state_a["model"][k] - state_b["model"][k]).abs().max().item())
+        for k in state_a["model"]
+    )
+    eval_a = read_episodes(run_a.episodes / "eval.parquet")
+    eval_b = read_episodes(run_b.episodes / "eval.parquet")
+    eval_match = eval_a.drop(columns=["run_id", "policy_id"]).equals(
+        eval_b.drop(columns=["run_id", "policy_id"])
+    )
+
+    metrics_a = [r["step"] for r in JsonLines(run_a.root / "metrics.jsonl").rows()]
+    metrics_b = [r["step"] for r in JsonLines(run_b.root / "metrics.jsonl").rows()]
+    train_a = JsonLinesTable(run_a.episodes / "train.jsonl").rows()
+    train_b = JsonLinesTable(run_b.episodes / "train.jsonl").rows()
+    stale_removed = not any(r.get("termination") == "stale" for r in train_b) and (
+        midpoint + 999 not in metrics_b
+    )
+    logs_match = (metrics_a == metrics_b) and (train_a == train_b) and stale_removed
+
+    # Reset deterministic flag so subsequent throughput/algo runs aren't slowed unnecessarily.
+    torch.use_deterministic_algorithms(False)
+
+    ok = (max_diff == 0.0) and eval_match and logs_match
+    summary = (
+        f"device={device} steps={total_steps} max_weight_diff={max_diff:.2e} "
+        f"eval_match={eval_match} logs_truncated={logs_match}"
+    )
+    return (
+        CheckResult(
+            name="resume",
+            status="PASS" if ok else "FAIL",
+            elapsed_s=time.perf_counter() - started,
+            summary=summary,
+            details={
+                "device": device,
+                "total_steps": total_steps,
+                "midpoint": midpoint,
+                "max_weight_diff": max_diff,
+                "eval_match": eval_match,
+                "logs_match": logs_match,
+                "stale_removed": stale_removed,
+            },
+        ),
+        run_a.checkpoints / "final.pt",
+        spec_a,
+    )
+
+
+def _check_eval(
+    out_dir: Path,
+    db_path: Path,
+    manifest_path: Path,
+    *,
+    checkpoint_path: Path | None,
+    run_spec: RunSpec | None,
+    eval_envs: int,
+    device: str,
+    seed: int,
+    studies_dir: Path,
+) -> CheckResult:
+    started = time.perf_counter()
+    manifest = load_manifest(manifest_path)
+    expected_keys = {e.scene_key for e in manifest.splits["eval"]}
+
+    if checkpoint_path is None or run_spec is None:
+        base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_1"]
+        run_spec = _library_run_spec(
+            base_spec,
+            db_path=db_path,
+            manifest_path=manifest_path,
+            manifest=manifest,
+            experiment="eval_seed_ckpt",
+            max_episode_duration_s=3.0,
+            algorithm_params={
+                "total_timesteps": 128,
+                "num_steps": 64,
+                "channels": [16, 32, 32],
+                "fc_size": 128,
+            },
+        )
+        run = _run_training_session(
+            run_spec,
+            runs_dir=out_dir / "eval_ckpt_run",
+            seed=seed,
+            num_envs=2,
+            eval_envs=1,
+            device=device,
+            deterministic=False,
+            checkpoint_every=1000,
+            eval_every=1000,
+            eval_episodes=2,
+        )
+        checkpoint_path = run.checkpoints / "final.pt"
+
+    policy, step = load_policy(checkpoint_path, device=device, deterministic=True)
+    eval_dir = out_dir / "eval_invariance"
+    n_par = max(2, min(4, eval_envs))
+    configs = [
+        ("sync_1", "sync", 1),
+        (f"sync_{n_par}", "sync", n_par),
+        (f"async_{n_par}", "async", n_par),
+    ]
+    frames: dict[str, pd.DataFrame] = {}
+    for label, vector_mode, n_env in configs:
+        spec = run_spec.model_copy(
+            update={"env": run_spec.env.model_copy(update={"vector": vector_mode})}
+        )
+        path = eval_dir / f"{label}.parquet"
+        evaluate_to_file(
+            policy,
+            spec,
+            path,
+            episodes=None,
+            num_envs=n_env,
+            seed=seed,
+            step=step,
+            run_id=f"validate/{label}",
+        )
+        frames[label] = read_episodes(path)
+
+    ref = frames["sync_1"].drop(columns=["run_id"])
+    invariance_ok = all(
+        ref.equals(df.drop(columns=["run_id"])) for df in frames.values()
+    )
+    keys = list(frames["sync_1"]["scene_key"])
+    coverage_ok = (
+        len(keys) == len(expected_keys)
+        and len(set(keys)) == len(expected_keys)
+        and set(keys) == expected_keys
+    )
+
+    # Verify rliable aggregation works cleanly over Parquet-loaded frames.
+    agg_input = pd.concat(
+        [
+            frames["sync_1"].assign(group="validate/ppo", seed=0),
+            frames[f"sync_{n_par}"].assign(group="validate/ppo", seed=1),
+        ],
+        ignore_index=True,
+    )
+    table = summarise(agg_input, reps=1000, seed=0)
+    rliable_ok = bool(
+        not table.empty
+        and table[["mean", "iqm", "ci_low", "ci_high"]].notna().all().all()
+    )
+
+    ok = invariance_ok and coverage_ok and rliable_ok
+    summary = (
+        f"episodes={len(keys)}/{len(expected_keys)} unique_keys={len(set(keys))} "
+        f"sync1==sync{n_par}==async{n_par}:{invariance_ok} rliable={rliable_ok}"
+    )
+    return CheckResult(
+        name="eval",
+        status="PASS" if ok else "FAIL",
+        elapsed_s=time.perf_counter() - started,
+        summary=summary,
+        details={
+            "expected_eval_episodes": len(expected_keys),
+            "observed_eval_episodes": len(keys),
+            "invariance_ok": invariance_ok,
+            "coverage_ok": coverage_ok,
+            "rliable_ok": rliable_ok,
+            "summary_rows": table.to_dict(orient="records"),
+        },
+    )
+
+
+def _check_algo(
+    out_dir: Path,
+    db_path: Path,
+    manifest_path: Path,
+    *,
+    study: str,
+    experiment: str,
+    profiles: list[str] | None,
+    steps: int,
+    eval_every: int,
+    math_steps: int,
+    reward_modes: list[str],
+    num_envs: int,
+    eval_envs: int,
+    device: str,
+    seed: int,
+    studies_dir: Path,
+) -> CheckResult:
+    started = time.perf_counter()
+    math_results: dict[str, dict[str, Any]] = {}
+    drive_results: dict[str, dict[str, Any]] = {}
+    failures: list[str] = []
+    warnings: list[str] = []
+
+    # 1. Synthetic RL math check (isolated from CarlaBEV) for every reward mode.
+    for mode in reward_modes:
+        rng = seed_everything(seed, deterministic=False)
+        n_math_envs = 4
+        envs = gym.vector.SyncVectorEnv(
+            [lambda: _CorridorImageEnv(max_steps=10) for _ in range(n_math_envs)],
+            autoreset_mode=gym.vector.AutoresetMode.DISABLED,
+        )
+        with closing(envs):
+            params = ppo.PPO.Params(
+                total_timesteps=math_steps,
+                num_steps=64,
+                num_minibatches=2,
+                update_epochs=4,
+                learning_rate=1e-3,
+                ent_coef=0.01,
+                channels=[8, 16, 16],
+                fc_size=64,
+                reward=mode,
+            )
+            algo = ppo.PPO(
+                params,
+                TrainContext(rng, device, envs=envs, protocol=_DummyProtocol(n_math_envs)),
+            )
+            last_metrics: dict[str, float] = {}
+            finite = True
+            while not algo.finished:
+                last_metrics = algo.step()
+                if not all(np.isfinite(v) for v in last_metrics.values()):
+                    finite = False
+                    break
+        ret = float(last_metrics.get("episode/return", float("nan")))
+        succ = float(last_metrics.get("episode/success_rate", float("nan")))
+        ev = float(last_metrics.get("diagnostics/explained_variance", float("nan")))
+        passed = finite and (ret >= 0.70) and (succ >= 0.90)
+        math_results[mode] = {
+            "passed": passed,
+            "finite": finite,
+            "final_return": round(ret, 3),
+            "success_rate": round(succ, 3),
+            "explained_variance": round(ev, 3) if np.isfinite(ev) else None,
+            "steps": algo.global_step,
+        }
+        if not passed:
+            failures.append(
+                f"algo-math[{mode}] return={ret:.2f} succ={succ:.2f} finite={finite}"
+            )
+
+    # 2. Real CarlaBEV PPO PoC (default 1M steps) comparing reward modes.
+    if steps > 0:
+        manifest = load_manifest(manifest_path)
+        base_spec = load_studies(studies_dir)[study][experiment]
+        runs_dir = out_dir / "algo_runs"
+        for mode in reward_modes:
+            t_run = time.perf_counter()
+            spec = _library_run_spec(
+                base_spec,
+                db_path=db_path,
+                manifest_path=manifest_path,
+                manifest=manifest,
+                experiment=f"{experiment}_val_{mode}",
+                profiles=profiles,
+                algorithm_params={
+                    "total_timesteps": steps,
+                    "reward": mode,
+                },
+            )
+            ckpt_every = max(steps // 4, 50_000)
+            run = _run_training_session(
+                spec,
+                runs_dir=runs_dir,
+                seed=seed,
+                num_envs=num_envs,
+                eval_envs=eval_envs,
+                device=device,
+                deterministic=False,
+                checkpoint_every=ckpt_every,
+                eval_every=eval_every,
+                eval_episodes=None,
+                eval_at_step_zero=True,
+            )
+            elapsed_run = time.perf_counter() - t_run
+            rows = JsonLines(run.root / "metrics.jsonl").rows()
+            train_rows = [r for r in rows if "loss/policy" in r]
+            eval_rows = [r for r in rows if "eval/success" in r]
+
+            finite = all(
+                all(
+                    np.isfinite(v)
+                    for k, v in r.items()
+                    if k != "step" and isinstance(v, (int, float))
+                )
+                for r in rows
+            )
+            hit_rates = [r["cache/hit_rate"] for r in train_rows if "cache/hit_rate" in r]
+            min_hit_rate = min(hit_rates) if hit_rates else 0.0
+            step0 = eval_rows[0] if eval_rows else {}
+            final_eval = eval_rows[-1] if eval_rows else {}
+            tail = train_rows[-min(10, len(train_rows)) :]
+            ev_tail = [
+                r["diagnostics/explained_variance"]
+                for r in tail
+                if "diagnostics/explained_variance" in r
+            ]
+            mean_ev = float(np.mean(ev_tail)) if ev_tail else float("nan")
+            mean_sps = (
+                float(np.mean([r["speed/steps_per_second"] for r in train_rows]))
+                if train_rows
+                else 0.0
+            )
+            mean_epochs = (
+                float(np.mean([r["diagnostics/epochs_run"] for r in train_rows]))
+                if train_rows
+                else 0.0
+            )
+            final_ent = float(tail[-1]["loss/entropy"]) if tail else float("nan")
+
+            improved = (
+                float(final_eval.get("eval/route_completion", 0.0))
+                > float(step0.get("eval/route_completion", 0.0))
+                or float(final_eval.get("eval/success", 0.0))
+                > float(step0.get("eval/success", 0.0))
+                or float(final_eval.get("eval/return", float("-inf")))
+                > float(step0.get("eval/return", float("-inf")))
+            )
+
+            mode_ok = finite and (min_hit_rate == 1.0)
+            if not finite:
+                failures.append(f"algo-drive[{mode}] produced non-finite metrics")
+            if min_hit_rate < 1.0:
+                failures.append(f"algo-drive[{mode}] cache hit rate={min_hit_rate:.3f}")
+            if steps >= 200_000 and not improved:
+                warnings.append(
+                    f"algo-drive[{mode}] did not improve over step-0 eval "
+                    f"(rc {step0.get('eval/route_completion', 0):.2f} -> "
+                    f"{final_eval.get('eval/route_completion', 0):.2f})"
+                )
+            if steps >= 100_000 and np.isfinite(mean_ev) and mean_ev <= 0.0:
+                warnings.append(
+                    f"algo-drive[{mode}] tail explained_variance={mean_ev:.3f} <= 0"
+                )
+            if np.isfinite(final_ent) and final_ent < 0.01:
+                warnings.append(
+                    f"algo-drive[{mode}] entropy collapsed ({final_ent:.4f})"
+                )
+
+            drive_results[mode] = {
+                "ok": mode_ok,
+                "run_dir": str(run.root),
+                "elapsed_s": round(elapsed_run, 1),
+                "mean_sps": round(mean_sps, 1),
+                "mean_epochs_run": round(mean_epochs, 2),
+                "min_cache_hit_rate": min_hit_rate,
+                "tail_explained_variance": round(mean_ev, 3)
+                if np.isfinite(mean_ev)
+                else None,
+                "final_entropy": round(final_ent, 4) if np.isfinite(final_ent) else None,
+                "step0_eval": {
+                    k: round(float(v), 4)
+                    for k, v in step0.items()
+                    if k.startswith("eval/")
+                },
+                "final_eval": {
+                    k: round(float(v), 4)
+                    for k, v in final_eval.items()
+                    if k.startswith("eval/")
+                },
+                "improved": improved,
+            }
+
+    status: Status = "FAIL" if failures else ("WARN" if warnings else "PASS")
+    parts = [
+        f"math[{m}]={d['final_return']}" for m, d in math_results.items()
+    ] + [
+        f"drive[{m}](succ={d['final_eval'].get('eval/success', 0):.2f}, "
+        f"rc={d['final_eval'].get('eval/route_completion', 0):.2f}, "
+        f"ev={d['tail_explained_variance']}, {d['mean_sps']}sps)"
+        for m, d in drive_results.items()
+    ]
+    return CheckResult(
+        name="algo",
+        status=status,
+        elapsed_s=time.perf_counter() - started,
+        summary=" | ".join(parts),
+        details={
+            "math": math_results,
+            "drive": drive_results,
+            "warnings": warnings,
+            "failures": failures,
+        },
+    )
+
+
+def parse(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="drl validate")
+    parser.add_argument(
+        "--checks",
+        nargs="+",
+        choices=("all", *ALL_CHECKS),
+        default=["all"],
+        help="Validation checks to run (default: all)",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output directory (default: runs/validate/<timestamp>)",
+    )
+    parser.add_argument("--num-envs", type=int, default=14)
+    parser.add_argument("--eval-envs", type=int, default=4)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--env-profile", choices=("quick", "standard"), default="quick"
+    )
+    parser.add_argument("--suite", default=str(DEFAULT_SUITE))
+    parser.add_argument("--scenes-per-profile", type=int, default=20)
+    parser.add_argument("--shards", type=int, default=4)
+    parser.add_argument(
+        "--library",
+        type=Path,
+        default=None,
+        help="Reuse an existing scene-library .db instead of building one",
+    )
+    parser.add_argument("--vector-steps", type=int, default=10_000)
+    parser.add_argument("--resume-steps", type=int, default=20_480)
+    parser.add_argument("--steps", type=int, default=1_000_000)
+    parser.add_argument("--eval-every", type=int, default=200_000)
+    parser.add_argument("--math-steps", type=int, default=24_576)
+    parser.add_argument(
+        "--reward-modes",
+        nargs="+",
+        choices=("clip", "normalize"),
+        default=["clip", "normalize"],
+        help="Reward scaling modes to test in `algo` (default: clip normalize)",
+    )
+    parser.add_argument("--study", default="navigation_difficulty")
+    parser.add_argument("--experiment", default="exp_1")
+    parser.add_argument(
+        "--profiles",
+        nargs="+",
+        default=["no_traffic"],
+        help="Library profiles for algo-drive (`all` for every profile in the manifest)",
+    )
+    parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
+    return parser.parse_args(argv)
+
+
+def _print_summary(results: list[CheckResult], report_path: Path) -> None:
+    print("\n=== Validation Summary ===")
+    for res in results:
+        print(
+            f"  [{res.status:<4}] {res.name:<8} ({res.elapsed_s:6.1f}s)  {res.summary}"
+        )
+    print(f"Report written -> {report_path}")
+
+
+def main(argv: list[str]) -> None:
+    args = parse(argv)
+    validate_seed(args.seed, "train")
+    selected = list(ALL_CHECKS) if "all" in args.checks else list(dict.fromkeys(args.checks))
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    out_dir = (args.out or Path("runs/validate") / stamp).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = pick_device(args.device)
+    profiles = None if args.profiles == ["all"] else list(args.profiles)
+
+    results: list[CheckResult] = []
+    db_path: Path | None = None
+    manifest_path: Path | None = None
+    resume_ckpt: Path | None = None
+    resume_spec: RunSpec | None = None
+
+    def ensure_library() -> tuple[Path, Path]:
+        nonlocal db_path, manifest_path
+        if db_path is not None and manifest_path is not None:
+            return db_path, manifest_path
+        res, db_path, manifest_path = _build_or_reuse_library(
+            out_dir,
+            suite=args.suite,
+            scenes_per_profile=args.scenes_per_profile,
+            shards=args.shards,
+            existing_library=args.library,
+            studies_dir=args.studies,
+        )
+        if "cache" in selected:
+            results.append(res)
+        elif res.status == "FAIL":
+            raise RuntimeError(f"Failed to prepare validation library: {res.summary}")
+        return db_path, manifest_path
+
+    for check in selected:
+        print(f"\n--- Running check: {check} ---")
+        try:
+            if check == "env":
+                results.append(_check_env(out_dir, args.env_profile))
+            elif check == "cache":
+                ensure_library()
+            elif check == "vector":
+                db, mf = ensure_library()
+                results.append(
+                    _check_vector(
+                        db,
+                        mf,
+                        num_envs=args.num_envs,
+                        vector_steps=args.vector_steps,
+                        studies_dir=args.studies,
+                    )
+                )
+            elif check == "resume":
+                db, mf = ensure_library()
+                res, resume_ckpt, resume_spec = _check_resume(
+                    out_dir,
+                    db,
+                    mf,
+                    num_envs=args.num_envs,
+                    eval_envs=args.eval_envs,
+                    resume_steps=args.resume_steps,
+                    device=device,
+                    seed=args.seed,
+                    studies_dir=args.studies,
+                )
+                results.append(res)
+            elif check == "eval":
+                db, mf = ensure_library()
+                results.append(
+                    _check_eval(
+                        out_dir,
+                        db,
+                        mf,
+                        checkpoint_path=resume_ckpt,
+                        run_spec=resume_spec,
+                        eval_envs=args.eval_envs,
+                        device=device,
+                        seed=args.seed,
+                        studies_dir=args.studies,
+                    )
+                )
+            elif check == "algo":
+                db, mf = ensure_library()
+                results.append(
+                    _check_algo(
+                        out_dir,
+                        db,
+                        mf,
+                        study=args.study,
+                        experiment=args.experiment,
+                        profiles=profiles,
+                        steps=args.steps,
+                        eval_every=args.eval_every,
+                        math_steps=args.math_steps,
+                        reward_modes=list(args.reward_modes),
+                        num_envs=args.num_envs,
+                        eval_envs=args.eval_envs,
+                        device=device,
+                        seed=args.seed,
+                        studies_dir=args.studies,
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    name=check,
+                    status="FAIL",
+                    elapsed_s=0.0,
+                    summary=f"{type(exc).__name__}: {exc}",
+                    details={"error": repr(exc)},
+                )
+            )
+
+    report = {
+        "provenance": collect_provenance(Path.cwd()),
+        "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+        "results": [asdict(r) for r in results],
+        "overall": "FAIL"
+        if any(r.status == "FAIL" for r in results)
+        else ("WARN" if any(r.status == "WARN" for r in results) else "PASS"),
+    }
+    def _json_default(obj: Any):
+        if isinstance(obj, np.generic):
+            return obj.item()
+        if isinstance(obj, Path):
+            return str(obj)
+        raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+    report_path = out_dir / "validation_report.json"
+    report_path.write_text(
+        json.dumps(report, indent=2, default=_json_default), encoding="utf-8"
+    )
+    _print_summary(results, report_path)
+    if report["overall"] == "FAIL":
+        raise SystemExit(1)

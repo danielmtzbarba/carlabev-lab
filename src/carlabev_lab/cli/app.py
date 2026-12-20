@@ -58,6 +58,11 @@ COMMANDS: dict[str, Command] = {
     "tune run": Command("Search hyperparameters on tuning data", 3),
     "tune freeze": Command("Export chosen hyperparameters", 3),
     "bench throughput": Command("Measure steps per second by level", 3),
+    "validate": Command(
+        "Run end-to-end validation checks (env, cache, vector, resume, eval, algo)",
+        3,
+        "carlabev_lab.cli.validate:main",
+    ),
 }
 
 

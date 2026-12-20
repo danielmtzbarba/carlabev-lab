@@ -76,7 +76,17 @@ The other commands listed by `drl --help` are not implemented yet, hyperparamete
 | `training`, `evaluation`, `metrics` | Runner and callbacks, fixed-list evaluation, aggregation |
 | `tracking`, `cli` | Run folders, seeds, logs; commands |
 
-A run folder `runs/<study>/<experiment>/seed_<seed>/` holds `config.yaml`, `provenance.json`, `metrics.jsonl`, `tensorboard/`, `checkpoints/` and `episodes/*.csv`, with one row per episode.
+A run folder `runs/<study>/<experiment>/seed_<seed>/` holds `config.yaml`, `provenance.json`, `metrics.jsonl`, `tensorboard/`, `checkpoints/` and `episodes/` (`train.jsonl` for streaming training episodes and `eval*.parquet` for evaluated episodes, one row per episode).
+
+## Validation suite
+
+Run end-to-end checks (simulator benchmark/replay, scene-library build/merge/freeze/cache hits, sync vs. async vector equivalence & throughput, deterministic GPU kill-and-resume with log truncation, fixed-list Parquet/rliable eval invariance, and PPO math + driving PoC across `clip` and `normalize` reward modes):
+
+```bash
+uv run --locked drl validate --checks all --steps 1000000 --reward-modes clip normalize --num-envs 14
+```
+
+`infra/slurm/validate_poc.sh` provides both an interactive `srun` command and a batch Slurm submission script.
 
 `result-studies/carlabev-0.1.0/` holds Optuna databases from an earlier simulator version. The code that reads them is at the `legacy-final` tag.
 

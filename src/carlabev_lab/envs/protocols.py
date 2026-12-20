@@ -208,13 +208,18 @@ class LibraryProtocol(ResetProtocol):
         split: SplitName
         order: Literal["shuffled", "sequential"] = "sequential"
         vary: bool = False
+        profiles: list[str] | None = None
 
     def __init__(self, params: Params, **kwargs):
         super().__init__(params, **kwargs)
         manifest = load_manifest(Path(params.manifest))
         self.manifest_path = Path(params.manifest)
         self.suite_id = manifest.suite_id
-        self.entries = list(manifest.splits.get(params.split, []))
+        entries = list(manifest.splits.get(params.split, []))
+        if params.profiles is not None:
+            allowed = set(params.profiles)
+            entries = [entry for entry in entries if entry.profile in allowed]
+        self.entries = entries
         if not self.entries:
             raise ValueError(
                 f"Manifest {params.manifest!r} has no entries for split {params.split!r}"
