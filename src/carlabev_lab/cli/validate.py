@@ -151,7 +151,7 @@ def _render_algo_table(console: Console, details: dict[str, Any]) -> None:
     if not drive:
         return
     table = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan")
-    table.add_column("Reward Mode")
+    table.add_column("Reward")
     table.add_column("Success (0 -> end)", justify="right")
     table.add_column("Route Comp", justify="right")
     table.add_column("Driving Score", justify="right")
@@ -167,10 +167,10 @@ def _render_algo_table(console: Console, details: dict[str, Any]) -> None:
         ent = d.get("final_entropy")
         table.add_row(
             f"[bold]{mode}[/bold]",
-            f"{s0.get('eval/success', 0):.2f} -> {sf.get('eval/success', 0):.2f}",
-            f"{s0.get('eval/route_completion', 0):.2f} -> {sf.get('eval/route_completion', 0):.2f}",
+            f"{s0.get('eval/success', 0) * 100:4.1f}% -> {sf.get('eval/success', 0) * 100:4.1f}%",
+            f"{s0.get('eval/route_completion', 0) * 100:4.1f}% -> {sf.get('eval/route_completion', 0) * 100:4.1f}%",
             f"{sf.get('eval/driving_score', 0):.3f}",
-            f"{ev:.3f}" if ev is not None else "-",
+            f"{ev:+.3f}" if ev is not None else "-",
             f"{d.get('mean_epochs_run', 0):.2f}",
             f"{ent:.3f}" if ent is not None else "-",
             f"{d.get('mean_sps', 0):,.1f}",
@@ -380,9 +380,9 @@ def _check_env(out_dir: Path, profile: str) -> CheckResult:
         details["benchmark_stderr"] = bench.stderr[-800:]
         details["replay_stderr"] = replay.stderr[-800:]
     summary = (
-        f"profile={profile} verdict={details.get('verdict', 'ok')} replay=ok"
+        f"{profile} benchmark {details.get('verdict', 'PASS')} · replay bit-identical"
         if ok
-        else f"bench_rc={bench.returncode} replay_rc={replay.returncode}"
+        else f"benchmark rc={bench.returncode} · replay rc={replay.returncode}"
     )
     return CheckResult(
         name="env",
@@ -540,10 +540,16 @@ def _build_or_reuse_library(
         "frozen_read_only": frozen_ro,
         "warnings": report.warnings,
     }
+    total_scenes = sum(report.split_counts.values())
+    split_str = "/".join(
+        str(report.split_counts.get(s, 0)) for s in ("train", "tuning", "eval")
+    )
+    total_overlaps = sum(details["route_overlaps"].values())
     summary = (
-        f"splits={report.split_counts} size={size_mb:.1f}MB "
-        f"strict_hits=100% miss_rejected={miss_rejected} "
-        f"overlaps={details['route_overlaps'] or 'none'}"
+        f"{total_scenes} scenes ({split_str}, {size_mb:.1f} MB) · "
+        f"{'100%' if all_hits else '<100%'} hits · "
+        f"miss {'rejected' if miss_rejected else 'ALLOWED'} · "
+        f"{total_overlaps} route overlaps"
     )
     return (
         CheckResult(
@@ -701,9 +707,11 @@ def _check_vector(
     uncached_sps = round((uncached_iters * uncached_n) / uncached_elapsed, 1)
 
     best = max(benchmarks, key=lambda b: b["steps_per_second"])
+    speedup = best["steps_per_second"] / uncached_sps if uncached_sps > 0 else 0.0
     summary = (
-        f"sync==async (resets={eq_resets}) | best={best['vector']}@{best['num_envs']} "
-        f"{best['steps_per_second']} sps vs uncached@{uncached_n} {uncached_sps} sps | hits=100%"
+        f"sync == async ({eq_resets} resets) · "
+        f"best {best['vector']}@{best['num_envs']} {best['steps_per_second']:,.1f} sps "
+        f"({speedup:.1f}x vs uncached) · 100% hits"
     )
     return CheckResult(
         name="vector",
@@ -961,8 +969,9 @@ def _check_resume(
 
     ok = (max_diff == 0.0) and eval_match and logs_match
     summary = (
-        f"device={device} steps={total_steps} max_weight_diff={max_diff:.2e} "
-        f"eval_match={eval_match} logs_truncated={logs_match}"
+        f"{device} · {total_steps:,} steps · weight diff {max_diff:.1e} · "
+        f"eval {'exact' if eval_match else 'DIFF'} · "
+        f"logs {'exact' if logs_match else 'DIFF'}"
     )
     return (
         CheckResult(
@@ -1085,8 +1094,10 @@ def _check_eval(
 
     ok = invariance_ok and coverage_ok and rliable_ok
     summary = (
-        f"episodes={len(keys)}/{len(expected_keys)} unique_keys={len(set(keys))} "
-        f"sync1==sync{n_par}==async{n_par}:{invariance_ok} rliable={rliable_ok}"
+        f"{len(set(keys))}/{len(expected_keys)} unique scenes · "
+        f"sync@1 == sync@{n_par} == async@{n_par} "
+        f"({'OK' if invariance_ok else 'FAIL'}) · "
+        f"Parquet & rliable {'OK' if rliable_ok else 'FAIL'}"
     )
     return CheckResult(
         name="eval",
@@ -1197,9 +1208,10 @@ def _check_algo(
                 },
             )
             ckpt_every = max(steps // 4, 50_000)
+            console.print(f"  [bold cyan]▸ PPO driving PoC[/bold cyan] [dim](reward={mode})[/dim]")
             with Progress(
                 SpinnerColumn(),
-                TextColumn("[bold cyan]{task.description}"),
+                TextColumn("    [bold cyan]{task.description}"),
                 BarColumn(),
                 TaskProgressColumn(),
                 MofNCompleteColumn(),
@@ -1210,7 +1222,7 @@ def _check_algo(
                 transient=True,
             ) as progress:
                 task_id = progress.add_task(
-                    f"PPO ({mode})", total=steps, stats="starting..."
+                    f"train ({mode})", total=steps, stats="starting..."
                 )
 
                 def _on_step(step_now: int, m: dict[str, float]) -> None:
@@ -1221,17 +1233,17 @@ def _check_algo(
                     progress.update(
                         task_id,
                         completed=min(step_now, steps),
-                        stats=f"ret={ret:+.1f} succ={succ:.2f} ev={ev:+.2f} {sps:.0f} sps",
+                        stats=f"ret={ret:+.1f} succ={succ * 100:.0f}% ev={ev:+.2f} {sps:.0f} sps",
                     )
 
                 def _on_eval(step_now: int, s: dict[str, float]) -> None:
                     progress.console.print(
-                        f"  [dim]eval ({mode}) @ {step_now:>9,}:[/dim] "
-                        f"succ=[bold]{s['eval/success']:.2f}[/bold] "
-                        f"coll={s['eval/collision']:.2f} "
-                        f"rc={s['eval/route_completion']:.2f} "
-                        f"ds={s['eval/driving_score']:.3f} "
-                        f"ret={s['eval/return']:+.1f}"
+                        f"    [dim]eval @{step_now:>10,}[/dim]  │  "
+                        f"succ [bold]{s['eval/success'] * 100:5.1f}%[/bold]  │  "
+                        f"coll {s['eval/collision'] * 100:5.1f}%  │  "
+                        f"rc {s['eval/route_completion'] * 100:5.1f}%  │  "
+                        f"DS {s['eval/driving_score']:.3f}  │  "
+                        f"ret {s['eval/return']:+6.1f}"
                     )
 
                 run = _run_training_session(
@@ -1339,19 +1351,22 @@ def _check_algo(
             }
 
     status: Status = "FAIL" if failures else ("WARN" if warnings else "PASS")
-    parts = [
-        f"math[{m}]={d['final_return']}" for m, d in math_results.items()
-    ] + [
-        f"drive[{m}](succ={d['final_eval'].get('eval/success', 0):.2f}, "
-        f"rc={d['final_eval'].get('eval/route_completion', 0):.2f}, "
-        f"ev={d['tail_explained_variance']}, {d['mean_sps']}sps)"
-        for m, d in drive_results.items()
-    ]
+    math_summary = ", ".join(
+        f"{m} {d['final_return']:.2f}" for m, d in math_results.items()
+    )
+    summary_parts = [f"math ({math_summary})"]
+    if drive_results:
+        drive_summary = ", ".join(
+            f"{m} {d['final_eval'].get('eval/success', 0) * 100:.0f}% succ / "
+            f"{d['final_eval'].get('eval/route_completion', 0) * 100:.0f}% rc"
+            for m, d in drive_results.items()
+        )
+        summary_parts.append(f"drive ({drive_summary})")
     return CheckResult(
         name="algo",
         status=status,
         elapsed_s=time.perf_counter() - started,
-        summary=" | ".join(parts),
+        summary=" · ".join(summary_parts),
         details={
             "math": math_results,
             "drive": drive_results,
