@@ -175,6 +175,10 @@ profiles:
         assert by_name["eval"]["details"]["invariance_ok"] is True
         assert by_name["algo"]["details"]["math"]["clip"]["passed"] is True
         assert by_name["algo"]["details"]["math"]["normalize"]["passed"] is True
+
+        # Re-rendering the saved report from either folder or JSON file works cleanly.
+        validate_cli.show([str(out_dir)])
+        validate_cli.show([str(out_dir / "validation_report.json")])
     finally:
         # Restore write bits on frozen test files so pytest tmp_path cleanup succeeds.
         for path in out_dir.rglob("*"):

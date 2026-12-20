@@ -63,6 +63,11 @@ COMMANDS: dict[str, Command] = {
         3,
         "carlabev_lab.cli.validate:main",
     ),
+    "validate show": Command(
+        "Render a saved validation_report.json in the terminal",
+        3,
+        "carlabev_lab.cli.validate:show",
+    ),
 }
 
 

@@ -1654,3 +1654,85 @@ def main(argv: list[str]) -> None:
     _print_summary(console, results, overall, report_path)
     if overall == "FAIL":
         raise SystemExit(1)
+
+
+def _resolve_report_path(target: Path | None) -> Path:
+    if target is None:
+        candidates = sorted(Path("runs/validate").glob("*/validation_report.json"))
+        if not candidates:
+            raise SystemExit(
+                "No validation_report.json found under runs/validate/; pass a path."
+            )
+        return candidates[-1]
+    if target.is_dir():
+        candidate = target / "validation_report.json"
+        if candidate.is_file():
+            return candidate
+        raise SystemExit(f"No validation_report.json inside {target}")
+    if not target.is_file():
+        raise SystemExit(f"Validation report not found: {target}")
+    return target
+
+
+def show(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="drl validate show")
+    parser.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Path to validation_report.json or its run folder (default: latest under runs/validate/)",
+    )
+    args = parser.parse_args(argv)
+    report_path = _resolve_report_path(args.path)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+
+    prov = report.get("provenance", {})
+    saved_args = report.get("args", {})
+    pkgs = prov.get("packages", {})
+    git_info = prov.get("git", {})
+    commit = (git_info.get("commit") or "?")[:8]
+    dirty = " (dirty)" if git_info.get("dirty") else ""
+    gpu = prov.get("gpu") or saved_args.get("device") or "cpu"
+    host = prov.get("hostname") or "?"
+    created = prov.get("created_at") or "?"
+
+    console = Console()
+    console.print(
+        Panel.fit(
+            f"[bold]Host / GPU:[/bold] {host}  |  {gpu}\n"
+            f"[bold]Versions:[/bold] carlabev={pkgs.get('carlabev', '?')}  |  "
+            f"torch={pkgs.get('torch', '?')}  |  git={commit}{dirty}\n"
+            f"[bold]Recorded:[/bold] {created}\n"
+            f"[bold]Report:[/bold] {report_path}",
+            title="[bold cyan]CarlaBEV Validation Report[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+
+    results = [
+        CheckResult(
+            name=r["name"],
+            status=r["status"],
+            elapsed_s=float(r["elapsed_s"]),
+            summary=r["summary"],
+            details=r.get("details", {}),
+        )
+        for r in report.get("results", [])
+    ]
+    for res in results:
+        if res.name == "vector" and res.details.get("benchmarks"):
+            console.print()
+            console.rule("[bold cyan]vector[/bold cyan] — Throughput & Cache", align="left")
+            _render_vector_table(console, res.details)
+        elif res.name == "algo" and (
+            res.details.get("math") or res.details.get("drive")
+        ):
+            console.print()
+            console.rule(
+                "[bold cyan]algo[/bold cyan] — PPO Math & Driving PoC", align="left"
+            )
+            _render_algo_table(console, res.details)
+
+    overall: Status = report.get("overall", "PASS")
+    _print_summary(console, results, overall, report_path)
