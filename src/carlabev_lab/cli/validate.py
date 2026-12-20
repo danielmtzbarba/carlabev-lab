@@ -12,7 +12,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import closing, redirect_stdout
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -359,7 +359,22 @@ def _library_run_spec(
     )
 
 
-def _check_env(out_dir: Path, profile: str) -> CheckResult:
+def _make_progress(console: Console) -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("  [bold cyan]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        MofNCompleteColumn(),
+        TextColumn("[dim]{task.fields[stats]}"),
+        TimeElapsedColumn(),
+        TimeRemainingColumn(),
+        console=console,
+        transient=True,
+    )
+
+
+def _check_env(out_dir: Path, profile: str, *, console: Console) -> CheckResult:
     started = time.perf_counter()
     env = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
     bench_dir = out_dir / "env_benchmark"
@@ -387,8 +402,16 @@ def _check_env(out_dir: Path, profile: str) -> CheckResult:
         "40",
         "--quiet",
     ]
-    bench = subprocess.run(bench_cmd, env=env, capture_output=True, text=True)
-    replay = subprocess.run(replay_cmd, env=env, capture_output=True, text=True)
+    with _make_progress(console) as progress:
+        task = progress.add_task(
+            "env", total=2, stats=f"running {profile} benchmark..."
+        )
+        bench = subprocess.run(bench_cmd, env=env, capture_output=True, text=True)
+        progress.update(
+            task, completed=1, stats="running cross-process replay check..."
+        )
+        replay = subprocess.run(replay_cmd, env=env, capture_output=True, text=True)
+        progress.update(task, completed=2, stats="done")
 
     report_path = bench_dir / "report.json"
     details: dict[str, Any] = {
@@ -450,103 +473,140 @@ def _build_or_reuse_library(
     shards: int,
     existing_library: Path | None,
     studies_dir: Path,
+    console: Console,
 ) -> tuple[CheckResult, Path, Path]:
     started = time.perf_counter()
-    if existing_library is not None:
-        db_path = existing_library.resolve()
-        manifest_path = default_manifest_path(db_path)
-    else:
-        lib_dir = out_dir / "library"
-        lib_dir.mkdir(parents=True, exist_ok=True)
-        db_path = lib_dir / "validation_nav.db"
-        manifest_path = default_manifest_path(db_path)
-        if shards <= 1:
-            with redirect_stdout(io.StringIO()):
-                scene_cli.build(
-                    [
-                        "--suite",
-                        suite,
-                        "--episodes-per-profile",
-                        str(scenes_per_profile),
-                        "--shards",
-                        "1",
-                        "--out",
-                        str(db_path),
-                    ]
-                )
-        else:
-            # Build shards in parallel, then explicitly run `drl scene merge`.
-            jobs = [
-                (
-                    suite,
-                    scenes_per_profile,
-                    shards,
-                    idx,
-                    str(lib_dir / f"shard_{idx}.db"),
-                )
-                for idx in range(shards)
-            ]
-            ctx = multiprocessing.get_context("spawn")
-            with ProcessPoolExecutor(max_workers=shards, mp_context=ctx) as pool:
-                shard_dbs = [Path(p) for p in pool.map(_build_one_shard, jobs)]
-            with redirect_stdout(io.StringIO()):
-                scene_cli.merge(
-                    ["--out", str(db_path), "--inputs", *[str(p) for p in shard_dbs]]
-                )
+    build_units = 0 if existing_library is not None else (max(1, shards) + (1 if shards > 1 else 0))
+    total_units = build_units + 4  # verify, replay, freeze+miss, strict protocol hits
 
-    report = verify_library(db_path, manifest_path, content_check=True)
-    if not report.ok:
-        return (
-            CheckResult(
-                name="cache",
-                status="FAIL",
-                elapsed_s=time.perf_counter() - started,
-                summary="; ".join(report.errors[:3]),
-                details={"errors": report.errors, "warnings": report.warnings},
-            ),
-            db_path,
-            manifest_path,
+    with _make_progress(console) as progress:
+        task = progress.add_task(
+            "cache",
+            total=total_units,
+            stats="reusing library..." if existing_library else f"building {shards} shard(s)...",
         )
+        done_units = 0
+        if existing_library is not None:
+            db_path = existing_library.resolve()
+            manifest_path = default_manifest_path(db_path)
+        else:
+            lib_dir = out_dir / "library"
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            db_path = lib_dir / "validation_nav.db"
+            manifest_path = default_manifest_path(db_path)
+            if shards <= 1:
+                with redirect_stdout(io.StringIO()):
+                    scene_cli.build(
+                        [
+                            "--suite",
+                            suite,
+                            "--episodes-per-profile",
+                            str(scenes_per_profile),
+                            "--shards",
+                            "1",
+                            "--out",
+                            str(db_path),
+                        ]
+                    )
+                done_units += 1
+                progress.update(task, completed=done_units, stats="verifying library...")
+            else:
+                jobs = [
+                    (
+                        suite,
+                        scenes_per_profile,
+                        shards,
+                        idx,
+                        str(lib_dir / f"shard_{idx}.db"),
+                    )
+                    for idx in range(shards)
+                ]
+                ctx = multiprocessing.get_context("spawn")
+                shard_dbs: list[Path] = []
+                with ProcessPoolExecutor(max_workers=shards, mp_context=ctx) as pool:
+                    futures = [pool.submit(_build_one_shard, job) for job in jobs]
+                    for fut in as_completed(futures):
+                        shard_dbs.append(Path(fut.result()))
+                        done_units += 1
+                        progress.update(
+                            task,
+                            completed=done_units,
+                            stats=f"built {len(shard_dbs)}/{shards} shards",
+                        )
+                progress.update(task, stats=f"merging {shards} shards...")
+                with redirect_stdout(io.StringIO()):
+                    scene_cli.merge(
+                        [
+                            "--out",
+                            str(db_path),
+                            "--inputs",
+                            *[str(p) for p in sorted(shard_dbs)],
+                        ]
+                    )
+                done_units += 1
+                progress.update(task, completed=done_units, stats="verifying library...")
 
-    manifest = load_manifest(manifest_path)
-    replay_sample = min(10, min(len(v) for v in manifest.splits.values()))
-    replay_checked = verify_strict_replay(
-        db_path, manifest, sample_size=max(1, replay_sample)
-    )
-    if existing_library is None or not manifest.frozen:
-        manifest = freeze_library(db_path, manifest_path)
-    miss_rejected = verify_strict_miss_rejected(db_path, manifest)
-
-    # Verify strict read-only hits through LibraryProtocol across all splits.
-    base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_2"]
-    strict_spec = _library_run_spec(
-        base_spec,
-        db_path=db_path,
-        manifest_path=manifest_path,
-        manifest=manifest,
-        experiment="cache_probe",
-        max_episode_duration_s=2.0,
-    )
-    hits_by_split: dict[str, float] = {}
-    with closing(build_vector_env(strict_spec.env, num_envs=2, seed=0)) as envs:
-        for split in manifest.splits:
-            proto = build_protocol(
-                ProtocolRef(
-                    name="library",
-                    params={
-                        "manifest": str(manifest_path),
-                        "split": split,
-                        "order": "sequential",
-                    },
+        report = verify_library(db_path, manifest_path, content_check=True)
+        done_units += 1
+        progress.update(task, completed=done_units, stats="checking strict replay...")
+        if not report.ok:
+            return (
+                CheckResult(
+                    name="cache",
+                    status="FAIL",
+                    elapsed_s=time.perf_counter() - started,
+                    summary="; ".join(report.errors[:3]),
+                    details={"errors": report.errors, "warnings": report.warnings},
                 ),
-                seed=0,
-                key=f"validate:{split}",
-                num_envs=2,
+                db_path,
+                manifest_path,
             )
-            seeds, opts = proto.reset_args(np.array([True, True]))
-            _, info = envs.reset(seed=seeds, options=opts)
-            hits = list(info["scene_cache"]["hit"])
-            hits_by_split[split] = sum(bool(h) for h in hits) / len(hits)
+
+        manifest = load_manifest(manifest_path)
+        replay_sample = min(10, min(len(v) for v in manifest.splits.values()))
+        replay_checked = verify_strict_replay(
+            db_path, manifest, sample_size=max(1, replay_sample)
+        )
+        done_units += 1
+        progress.update(task, completed=done_units, stats="freezing & checking miss...")
+        if existing_library is None or not manifest.frozen:
+            manifest = freeze_library(db_path, manifest_path)
+        miss_rejected = verify_strict_miss_rejected(db_path, manifest)
+        done_units += 1
+        progress.update(task, completed=done_units, stats="checking LibraryProtocol hits...")
+
+        # Verify strict read-only hits through LibraryProtocol across all splits.
+        base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_2"]
+        strict_spec = _library_run_spec(
+            base_spec,
+            db_path=db_path,
+            manifest_path=manifest_path,
+            manifest=manifest,
+            experiment="cache_probe",
+            max_episode_duration_s=2.0,
+        )
+        hits_by_split: dict[str, float] = {}
+        with closing(build_vector_env(strict_spec.env, num_envs=2, seed=0)) as envs:
+            for split in manifest.splits:
+                proto = build_protocol(
+                    ProtocolRef(
+                        name="library",
+                        params={
+                            "manifest": str(manifest_path),
+                            "split": split,
+                            "order": "sequential",
+                        },
+                    ),
+                    seed=0,
+                    key=f"validate:{split}",
+                    num_envs=2,
+                )
+                seeds, opts = proto.reset_args(np.array([True, True]))
+                _, info = envs.reset(seed=seeds, options=opts)
+                hits = list(info["scene_cache"]["hit"])
+                hits_by_split[split] = sum(bool(h) for h in hits) / len(hits)
+        done_units += 1
+        progress.update(task, completed=done_units, stats="done")
 
     all_hits = all(rate == 1.0 for rate in hits_by_split.values())
     frozen_ro = (not os.access(db_path, os.W_OK)) and (
@@ -600,140 +660,171 @@ def _check_vector(
     num_envs: int,
     vector_steps: int,
     studies_dir: Path,
+    console: Console,
 ) -> CheckResult:
     started = time.perf_counter()
     manifest = load_manifest(manifest_path)
     base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_2"]
-
-    # 1. Bit-exact sync vs async equivalence across real episode boundaries & partial resets.
-    sync_spec = _library_run_spec(
-        base_spec,
-        db_path=db_path,
-        manifest_path=manifest_path,
-        manifest=manifest,
-        experiment="vec_sync",
-        vector="sync",
-        max_episode_duration_s=2.0,
-    )
-    async_spec = sync_spec.model_copy(
-        update={"env": sync_spec.env.model_copy(update={"vector": "async"})}
-    )
-    eq_resets = 0
-    eq_hits = 0
-    with (
-        closing(build_vector_env(sync_spec.env, num_envs=2, seed=0)) as sync_envs,
-        closing(build_vector_env(async_spec.env, num_envs=2, seed=0)) as async_envs,
-    ):
-        proto_s = build_protocol(sync_spec.train, seed=0, key="vec:eq", num_envs=2)
-        proto_a = build_protocol(async_spec.train, seed=0, key="vec:eq", num_envs=2)
-        seeds_s, opts_s = proto_s.reset_args(np.array([True, True]))
-        seeds_a, opts_a = proto_a.reset_args(np.array([True, True]))
-        obs_s, info_s = sync_envs.reset(seed=seeds_s, options=opts_s)
-        obs_a, info_a = async_envs.reset(seed=seeds_a, options=opts_a)
-        np.testing.assert_array_equal(obs_s, obs_a)
-        eq_resets += 2
-        eq_hits += int(sum(bool(h) for h in info_a["scene_cache"]["hit"]))
-
-        for step_idx in range(60):
-            action = np.array([step_idx % 3, (step_idx + 1) % 3], dtype=np.int64)
-            obs_s, rew_s, term_s, trunc_s, _ = sync_envs.step(action)
-            obs_a, rew_a, term_a, trunc_a, _ = async_envs.step(action)
-            np.testing.assert_array_equal(obs_s, obs_a)
-            np.testing.assert_allclose(rew_s, rew_a)
-            np.testing.assert_array_equal(term_s, term_a)
-            np.testing.assert_array_equal(trunc_s, trunc_a)
-            done = np.asarray(term_s, dtype=bool) | np.asarray(trunc_s, dtype=bool)
-            if done.any():
-                seeds_s, opts_s = proto_s.reset_args(done)
-                seeds_a, opts_a = proto_a.reset_args(done)
-                obs_s, _ = sync_envs.reset(seed=seeds_s, options=opts_s)
-                obs_a, info_a = async_envs.reset(seed=seeds_a, options=opts_a)
-                np.testing.assert_array_equal(obs_s, obs_a)
-                for slot in np.flatnonzero(done):
-                    eq_resets += 1
-                    eq_hits += int(bool(info_a["scene_cache"]["hit"][slot]))
-
-    # 2. Throughput + concurrent SQLite read stress across sync & async.
     env_counts = sorted({1, min(4, num_envs), num_envs})
-    benchmarks: list[dict[str, Any]] = []
-    all_hits_ok = eq_hits == eq_resets
-    for mode in ("sync", "async"):
-        for n_env in env_counts:
-            spec = _library_run_spec(
-                base_spec,
-                db_path=db_path,
-                manifest_path=manifest_path,
-                manifest=manifest,
-                experiment=f"vec_{mode}_{n_env}",
-                vector=mode,
-                max_episode_duration_s=10.0,
-            )
-            proto = build_protocol(spec.train, seed=0, key=f"bench:{mode}", num_envs=n_env)
-            rng = np.random.default_rng(0)
-            term_counts: Counter[str] = Counter()
-            resets = 0
-            hits = 0
-            n_iters = max(1, vector_steps // n_env)
-            with closing(build_vector_env(spec.env, num_envs=n_env, seed=0)) as envs:
-                t0 = time.perf_counter()
-                seeds, opts = proto.reset_args(np.ones(n_env, dtype=bool))
-                _, info = envs.reset(seed=seeds, options=opts)
-                resets += n_env
-                hits += int(sum(bool(h) for h in info["scene_cache"]["hit"]))
-                for _ in range(n_iters):
-                    actions = rng.integers(0, envs.single_action_space.n, size=n_env)
-                    _, _, term, trunc, info = envs.step(actions)
-                    done = np.asarray(term, dtype=bool) | np.asarray(trunc, dtype=bool)
-                    if done.any():
-                        ep = info["episode_info"]
-                        for slot in np.flatnonzero(done):
-                            term_counts[str(ep["termination"][slot])] += 1
-                        seeds, opts = proto.reset_args(done)
-                        _, r_info = envs.reset(seed=seeds, options=opts)
-                        for slot in np.flatnonzero(done):
-                            resets += 1
-                            hits += int(bool(r_info["scene_cache"]["hit"][slot]))
-                elapsed = time.perf_counter() - t0
-            steps_done = n_iters * n_env
-            hit_rate = hits / resets if resets else 0.0
-            all_hits_ok = all_hits_ok and (hit_rate == 1.0)
-            benchmarks.append(
-                {
-                    "vector": mode,
-                    "num_envs": n_env,
-                    "steps": steps_done,
-                    "elapsed_s": round(elapsed, 3),
-                    "steps_per_second": round(steps_done / elapsed, 1),
-                    "resets": resets,
-                    "cache_hit_rate": hit_rate,
-                    "terminations": dict(term_counts),
-                }
-            )
+    total_stages = 1 + 2 * len(env_counts) + 1  # eq + sync/async sweeps + uncached
 
-    # 3. Short uncached comparison to quantify cache speedup.
-    uncached_n = min(4, num_envs)
-    uncached_steps = min(2000, vector_steps)
-    uncached_env = base_spec.env.model_copy(
-        update={"max_episode_duration_s": 10.0, "vector": "sync"}
-    )
-    uncached_proto = build_protocol(
-        base_spec.train, seed=0, key="bench:uncached", num_envs=uncached_n
-    )
-    uncached_iters = max(1, uncached_steps // uncached_n)
-    rng = np.random.default_rng(0)
-    with closing(build_vector_env(uncached_env, num_envs=uncached_n, seed=0)) as envs:
-        t0 = time.perf_counter()
-        seeds, opts = uncached_proto.reset_args(np.ones(uncached_n, dtype=bool))
-        envs.reset(seed=seeds, options=opts)
-        for _ in range(uncached_iters):
-            actions = rng.integers(0, envs.single_action_space.n, size=uncached_n)
-            _, _, term, trunc, _ = envs.step(actions)
-            done = np.asarray(term, dtype=bool) | np.asarray(trunc, dtype=bool)
-            if done.any():
-                seeds, opts = uncached_proto.reset_args(done)
-                envs.reset(seed=seeds, options=opts)
-        uncached_elapsed = time.perf_counter() - t0
-    uncached_sps = round((uncached_iters * uncached_n) / uncached_elapsed, 1)
+    with _make_progress(console) as progress:
+        task = progress.add_task(
+            "vector", total=total_stages, stats="checking sync == async equivalence..."
+        )
+        done_stages = 0
+
+        # 1. Bit-exact sync vs async equivalence across real episode boundaries & partial resets.
+        sync_spec = _library_run_spec(
+            base_spec,
+            db_path=db_path,
+            manifest_path=manifest_path,
+            manifest=manifest,
+            experiment="vec_sync",
+            vector="sync",
+            max_episode_duration_s=2.0,
+        )
+        async_spec = sync_spec.model_copy(
+            update={"env": sync_spec.env.model_copy(update={"vector": "async"})}
+        )
+        eq_resets = 0
+        eq_hits = 0
+        with (
+            closing(build_vector_env(sync_spec.env, num_envs=2, seed=0)) as sync_envs,
+            closing(build_vector_env(async_spec.env, num_envs=2, seed=0)) as async_envs,
+        ):
+            proto_s = build_protocol(sync_spec.train, seed=0, key="vec:eq", num_envs=2)
+            proto_a = build_protocol(async_spec.train, seed=0, key="vec:eq", num_envs=2)
+            seeds_s, opts_s = proto_s.reset_args(np.array([True, True]))
+            seeds_a, opts_a = proto_a.reset_args(np.array([True, True]))
+            obs_s, info_s = sync_envs.reset(seed=seeds_s, options=opts_s)
+            obs_a, info_a = async_envs.reset(seed=seeds_a, options=opts_a)
+            np.testing.assert_array_equal(obs_s, obs_a)
+            eq_resets += 2
+            eq_hits += int(sum(bool(h) for h in info_a["scene_cache"]["hit"]))
+
+            for step_idx in range(60):
+                action = np.array([step_idx % 3, (step_idx + 1) % 3], dtype=np.int64)
+                obs_s, rew_s, term_s, trunc_s, _ = sync_envs.step(action)
+                obs_a, rew_a, term_a, trunc_a, _ = async_envs.step(action)
+                np.testing.assert_array_equal(obs_s, obs_a)
+                np.testing.assert_allclose(rew_s, rew_a)
+                np.testing.assert_array_equal(term_s, term_a)
+                np.testing.assert_array_equal(trunc_s, trunc_a)
+                done = np.asarray(term_s, dtype=bool) | np.asarray(trunc_s, dtype=bool)
+                if done.any():
+                    seeds_s, opts_s = proto_s.reset_args(done)
+                    seeds_a, opts_a = proto_a.reset_args(done)
+                    obs_s, _ = sync_envs.reset(seed=seeds_s, options=opts_s)
+                    obs_a, info_a = async_envs.reset(seed=seeds_a, options=opts_a)
+                    np.testing.assert_array_equal(obs_s, obs_a)
+                    for slot in np.flatnonzero(done):
+                        eq_resets += 1
+                        eq_hits += int(bool(info_a["scene_cache"]["hit"][slot]))
+        done_stages += 1
+        progress.update(task, completed=done_stages, stats=f"sync==async OK ({eq_resets} resets)")
+
+        # 2. Throughput + concurrent SQLite read stress across sync & async.
+        benchmarks: list[dict[str, Any]] = []
+        all_hits_ok = eq_hits == eq_resets
+        for mode in ("sync", "async"):
+            for n_env in env_counts:
+                progress.update(
+                    task, stats=f"benchmarking {mode}@{n_env} ({vector_steps:,} steps)..."
+                )
+                spec = _library_run_spec(
+                    base_spec,
+                    db_path=db_path,
+                    manifest_path=manifest_path,
+                    manifest=manifest,
+                    experiment=f"vec_{mode}_{n_env}",
+                    vector=mode,
+                    max_episode_duration_s=10.0,
+                )
+                proto = build_protocol(
+                    spec.train, seed=0, key=f"bench:{mode}", num_envs=n_env
+                )
+                rng = np.random.default_rng(0)
+                term_counts: Counter[str] = Counter()
+                resets = 0
+                hits = 0
+                n_iters = max(1, vector_steps // n_env)
+                with closing(build_vector_env(spec.env, num_envs=n_env, seed=0)) as envs:
+                    t0 = time.perf_counter()
+                    seeds, opts = proto.reset_args(np.ones(n_env, dtype=bool))
+                    _, info = envs.reset(seed=seeds, options=opts)
+                    resets += n_env
+                    hits += int(sum(bool(h) for h in info["scene_cache"]["hit"]))
+                    for _ in range(n_iters):
+                        actions = rng.integers(
+                            0, envs.single_action_space.n, size=n_env
+                        )
+                        _, _, term, trunc, info = envs.step(actions)
+                        done = np.asarray(term, dtype=bool) | np.asarray(
+                            trunc, dtype=bool
+                        )
+                        if done.any():
+                            ep = info["episode_info"]
+                            for slot in np.flatnonzero(done):
+                                term_counts[str(ep["termination"][slot])] += 1
+                            seeds, opts = proto.reset_args(done)
+                            _, r_info = envs.reset(seed=seeds, options=opts)
+                            for slot in np.flatnonzero(done):
+                                resets += 1
+                                hits += int(bool(r_info["scene_cache"]["hit"][slot]))
+                    elapsed = time.perf_counter() - t0
+                steps_done = n_iters * n_env
+                hit_rate = hits / resets if resets else 0.0
+                sps = round(steps_done / elapsed, 1)
+                all_hits_ok = all_hits_ok and (hit_rate == 1.0)
+                benchmarks.append(
+                    {
+                        "vector": mode,
+                        "num_envs": n_env,
+                        "steps": steps_done,
+                        "elapsed_s": round(elapsed, 3),
+                        "steps_per_second": sps,
+                        "resets": resets,
+                        "cache_hit_rate": hit_rate,
+                        "terminations": dict(term_counts),
+                    }
+                )
+                done_stages += 1
+                progress.update(
+                    task, completed=done_stages, stats=f"{mode}@{n_env}: {sps:,.1f} sps"
+                )
+
+        # 3. Short uncached comparison to quantify cache speedup.
+        uncached_n = min(4, num_envs)
+        uncached_steps = min(2000, vector_steps)
+        progress.update(
+            task, stats=f"benchmarking uncached@{uncached_n} ({uncached_steps:,} steps)..."
+        )
+        uncached_env = base_spec.env.model_copy(
+            update={"max_episode_duration_s": 10.0, "vector": "sync"}
+        )
+        uncached_proto = build_protocol(
+            base_spec.train, seed=0, key="bench:uncached", num_envs=uncached_n
+        )
+        uncached_iters = max(1, uncached_steps // uncached_n)
+        rng = np.random.default_rng(0)
+        with closing(
+            build_vector_env(uncached_env, num_envs=uncached_n, seed=0)
+        ) as envs:
+            t0 = time.perf_counter()
+            seeds, opts = uncached_proto.reset_args(np.ones(uncached_n, dtype=bool))
+            envs.reset(seed=seeds, options=opts)
+            for _ in range(uncached_iters):
+                actions = rng.integers(0, envs.single_action_space.n, size=uncached_n)
+                _, _, term, trunc, _ = envs.step(actions)
+                done = np.asarray(term, dtype=bool) | np.asarray(trunc, dtype=bool)
+                if done.any():
+                    seeds, opts = uncached_proto.reset_args(done)
+                    envs.reset(seed=seeds, options=opts)
+            uncached_elapsed = time.perf_counter() - t0
+        uncached_sps = round((uncached_iters * uncached_n) / uncached_elapsed, 1)
+        done_stages += 1
+        progress.update(task, completed=done_stages, stats="done")
 
     best = max(benchmarks, key=lambda b: b["steps_per_second"])
     speedup = best["steps_per_second"] / uncached_sps if uncached_sps > 0 else 0.0
@@ -893,6 +984,7 @@ def _check_resume(
     device: str,
     seed: int,
     studies_dir: Path,
+    console: Console,
 ) -> tuple[CheckResult, Path, RunSpec]:
     started = time.perf_counter()
     manifest = load_manifest(manifest_path)
@@ -921,52 +1013,77 @@ def _check_resume(
     )
     spec_b = spec_a.model_copy(update={"experiment": "resume_interrupted"})
 
-    run_a = _run_training_session(
-        spec_a,
-        runs_dir=runs_dir,
-        seed=seed,
-        num_envs=n_envs,
-        eval_envs=eval_envs,
-        device=device,
-        deterministic=True,
-        checkpoint_every=midpoint,
-        eval_every=total_steps * 10,
-        eval_episodes=min(8, len(manifest.splits["eval"])),
-    )
+    with _make_progress(console) as progress:
+        task = progress.add_task(
+            "resume", total=2 * total_steps, stats="leg 1/2 uninterrupted..."
+        )
+        run_a = _run_training_session(
+            spec_a,
+            runs_dir=runs_dir,
+            seed=seed,
+            num_envs=n_envs,
+            eval_envs=eval_envs,
+            device=device,
+            deterministic=True,
+            checkpoint_every=midpoint,
+            eval_every=total_steps * 10,
+            eval_episodes=min(8, len(manifest.splits["eval"])),
+            on_step_progress=lambda step_now, _m: progress.update(
+                task, completed=step_now, stats="leg 1/2 uninterrupted"
+            ),
+        )
 
-    # First leg: stop right after midpoint checkpoint, then inject stale post-checkpoint rows.
-    run_b = _run_training_session(
-        spec_b,
-        runs_dir=runs_dir,
-        seed=seed,
-        num_envs=n_envs,
-        eval_envs=eval_envs,
-        device=device,
-        deterministic=True,
-        checkpoint_every=midpoint,
-        eval_every=total_steps * 10,
-        eval_episodes=min(8, len(manifest.splits["eval"])),
-        stop_after_iterations=half_iters,
-    )
-    JsonLines(run_b.root / "metrics.jsonl").log({"loss/policy": 999.0}, midpoint + 999)
-    JsonLinesTable(run_b.episodes / "train.jsonl").append(
-        [{"step": midpoint + 999, "return": -999.0, "length": 1, "termination": "stale"}]
-    )
+        # First leg: stop right after midpoint checkpoint, then inject stale post-checkpoint rows.
+        run_b = _run_training_session(
+            spec_b,
+            runs_dir=runs_dir,
+            seed=seed,
+            num_envs=n_envs,
+            eval_envs=eval_envs,
+            device=device,
+            deterministic=True,
+            checkpoint_every=midpoint,
+            eval_every=total_steps * 10,
+            eval_episodes=min(8, len(manifest.splits["eval"])),
+            stop_after_iterations=half_iters,
+            on_step_progress=lambda step_now, _m: progress.update(
+                task, completed=total_steps + step_now, stats="leg 2/2 pre-kill"
+            ),
+        )
+        JsonLines(run_b.root / "metrics.jsonl").log(
+            {"loss/policy": 999.0}, midpoint + 999
+        )
+        JsonLinesTable(run_b.episodes / "train.jsonl").append(
+            [
+                {
+                    "step": midpoint + 999,
+                    "return": -999.0,
+                    "length": 1,
+                    "termination": "stale",
+                }
+            ]
+        )
 
-    # Second leg: resume to completion.
-    _run_training_session(
-        spec_b,
-        runs_dir=runs_dir,
-        seed=seed,
-        num_envs=n_envs,
-        eval_envs=eval_envs,
-        device=device,
-        deterministic=True,
-        checkpoint_every=midpoint,
-        eval_every=total_steps * 10,
-        eval_episodes=min(8, len(manifest.splits["eval"])),
-        resume=True,
-    )
+        # Second leg: resume to completion.
+        _run_training_session(
+            spec_b,
+            runs_dir=runs_dir,
+            seed=seed,
+            num_envs=n_envs,
+            eval_envs=eval_envs,
+            device=device,
+            deterministic=True,
+            checkpoint_every=midpoint,
+            eval_every=total_steps * 10,
+            eval_episodes=min(8, len(manifest.splits["eval"])),
+            resume=True,
+            on_step_progress=lambda step_now, _m: progress.update(
+                task, completed=total_steps + step_now, stats="leg 2/2 resumed"
+            ),
+        )
+        progress.update(
+            task, completed=2 * total_steps, stats="comparing weights & logs..."
+        )
 
     state_a = torch.load(
         run_a.checkpoints / "final.pt", map_location="cpu", weights_only=False
@@ -1034,6 +1151,7 @@ def _check_eval(
     device: str,
     seed: int,
     studies_dir: Path,
+    console: Console,
 ) -> CheckResult:
     started = time.perf_counter()
     manifest = load_manifest(manifest_path)
@@ -1078,44 +1196,55 @@ def _check_eval(
         (f"async_{n_par}", "async", n_par),
     ]
     frames: dict[str, pd.DataFrame] = {}
-    for label, vector_mode, n_env in configs:
-        spec = run_spec.model_copy(
-            update={"env": run_spec.env.model_copy(update={"vector": vector_mode})}
+    with _make_progress(console) as progress:
+        task = progress.add_task(
+            "eval", total=len(configs) + 1, stats=f"evaluating {len(expected_keys)} scenes..."
         )
-        path = eval_dir / f"{label}.parquet"
-        evaluate_to_file(
-            policy,
-            spec,
-            path,
-            episodes=None,
-            num_envs=n_env,
-            seed=seed,
-            step=step,
-            run_id=f"validate/{label}",
-            quiet=True,
+        for idx, (label, vector_mode, n_env) in enumerate(configs):
+            progress.update(
+                task,
+                completed=idx,
+                stats=f"{vector_mode}@{n_env} ({len(expected_keys)} scenes)...",
+            )
+            spec = run_spec.model_copy(
+                update={"env": run_spec.env.model_copy(update={"vector": vector_mode})}
+            )
+            path = eval_dir / f"{label}.parquet"
+            evaluate_to_file(
+                policy,
+                spec,
+                path,
+                episodes=None,
+                num_envs=n_env,
+                seed=seed,
+                step=step,
+                run_id=f"validate/{label}",
+                quiet=True,
+            )
+            frames[label] = read_episodes(path)
+
+        progress.update(task, completed=len(configs), stats="running rliable...")
+        ref = frames["sync_1"].drop(columns=["run_id"])
+        invariance_ok = all(
+            ref.equals(df.drop(columns=["run_id"])) for df in frames.values()
         )
-        frames[label] = read_episodes(path)
+        keys = list(frames["sync_1"]["scene_key"])
+        coverage_ok = (
+            len(keys) == len(expected_keys)
+            and len(set(keys)) == len(expected_keys)
+            and set(keys) == expected_keys
+        )
 
-    ref = frames["sync_1"].drop(columns=["run_id"])
-    invariance_ok = all(
-        ref.equals(df.drop(columns=["run_id"])) for df in frames.values()
-    )
-    keys = list(frames["sync_1"]["scene_key"])
-    coverage_ok = (
-        len(keys) == len(expected_keys)
-        and len(set(keys)) == len(expected_keys)
-        and set(keys) == expected_keys
-    )
-
-    # Verify rliable aggregation works cleanly over Parquet-loaded frames.
-    agg_input = pd.concat(
-        [
-            frames["sync_1"].assign(group="validate/ppo", seed=0),
-            frames[f"sync_{n_par}"].assign(group="validate/ppo", seed=1),
-        ],
-        ignore_index=True,
-    )
-    table = summarise(agg_input, reps=1000, seed=0)
+        # Verify rliable aggregation works cleanly over Parquet-loaded frames.
+        agg_input = pd.concat(
+            [
+                frames["sync_1"].assign(group="validate/ppo", seed=0),
+                frames[f"sync_{n_par}"].assign(group="validate/ppo", seed=1),
+            ],
+            ignore_index=True,
+        )
+        table = summarise(agg_input, reps=1000, seed=0)
+        progress.update(task, completed=len(configs) + 1, stats="done")
     rliable_ok = bool(
         not table.empty
         and table[["mean", "iqm", "ci_low", "ci_high"]].notna().all().all()
@@ -1170,52 +1299,64 @@ def _check_algo(
     warnings: list[str] = []
 
     # 1. Synthetic RL math check (isolated from CarlaBEV) for every reward mode.
-    for mode in reward_modes:
-        rng = seed_everything(seed, deterministic=False)
-        n_math_envs = 4
-        envs = gym.vector.SyncVectorEnv(
-            [lambda: _CorridorImageEnv(max_steps=10) for _ in range(n_math_envs)],
-            autoreset_mode=gym.vector.AutoresetMode.DISABLED,
-        )
-        with closing(envs):
-            params = ppo.PPO.Params(
-                total_timesteps=math_steps,
-                num_steps=64,
-                num_minibatches=2,
-                update_epochs=4,
-                learning_rate=1e-3,
-                ent_coef=0.01,
-                channels=[8, 16, 16],
-                fc_size=64,
-                reward=mode,
+    with _make_progress(console) as progress:
+        for mode in reward_modes:
+            task = progress.add_task(
+                f"math ({mode})", total=math_steps, stats="starting..."
             )
-            algo = ppo.PPO(
-                params,
-                TrainContext(rng, device, envs=envs, protocol=_DummyProtocol(n_math_envs)),
+            rng = seed_everything(seed, deterministic=False)
+            n_math_envs = 4
+            envs = gym.vector.SyncVectorEnv(
+                [lambda: _CorridorImageEnv(max_steps=10) for _ in range(n_math_envs)],
+                autoreset_mode=gym.vector.AutoresetMode.DISABLED,
             )
-            last_metrics: dict[str, float] = {}
-            finite = True
-            while not algo.finished:
-                last_metrics = algo.step()
-                if not all(np.isfinite(v) for v in last_metrics.values()):
-                    finite = False
-                    break
-        ret = float(last_metrics.get("episode/return", float("nan")))
-        succ = float(last_metrics.get("episode/success_rate", float("nan")))
-        ev = float(last_metrics.get("diagnostics/explained_variance", float("nan")))
-        passed = finite and (ret >= 0.70) and (succ >= 0.90)
-        math_results[mode] = {
-            "passed": passed,
-            "finite": finite,
-            "final_return": round(ret, 3),
-            "success_rate": round(succ, 3),
-            "explained_variance": round(ev, 3) if np.isfinite(ev) else None,
-            "steps": algo.global_step,
-        }
-        if not passed:
-            failures.append(
-                f"algo-math[{mode}] return={ret:.2f} succ={succ:.2f} finite={finite}"
-            )
+            with closing(envs):
+                params = ppo.PPO.Params(
+                    total_timesteps=math_steps,
+                    num_steps=64,
+                    num_minibatches=2,
+                    update_epochs=4,
+                    learning_rate=1e-3,
+                    ent_coef=0.01,
+                    channels=[8, 16, 16],
+                    fc_size=64,
+                    reward=mode,
+                )
+                algo = ppo.PPO(
+                    params,
+                    TrainContext(
+                        rng, device, envs=envs, protocol=_DummyProtocol(n_math_envs)
+                    ),
+                )
+                last_metrics: dict[str, float] = {}
+                finite = True
+                while not algo.finished:
+                    last_metrics = algo.step()
+                    if not all(np.isfinite(v) for v in last_metrics.values()):
+                        finite = False
+                        break
+                    progress.update(
+                        task,
+                        completed=min(algo.global_step, math_steps),
+                        stats=f"ret={last_metrics.get('episode/return', 0):+.2f} "
+                        f"succ={last_metrics.get('episode/success_rate', 0) * 100:.0f}%",
+                    )
+            ret = float(last_metrics.get("episode/return", float("nan")))
+            succ = float(last_metrics.get("episode/success_rate", float("nan")))
+            ev = float(last_metrics.get("diagnostics/explained_variance", float("nan")))
+            passed = finite and (ret >= 0.70) and (succ >= 0.90)
+            math_results[mode] = {
+                "passed": passed,
+                "finite": finite,
+                "final_return": round(ret, 3),
+                "success_rate": round(succ, 3),
+                "explained_variance": round(ev, 3) if np.isfinite(ev) else None,
+                "steps": algo.global_step,
+            }
+            if not passed:
+                failures.append(
+                    f"algo-math[{mode}] return={ret:.2f} succ={succ:.2f} finite={finite}"
+                )
 
     # 2. Real CarlaBEV PPO PoC (default 1M steps) comparing reward modes.
     if steps > 0:
@@ -1542,6 +1683,7 @@ def main(argv: list[str]) -> None:
             shards=args.shards,
             existing_library=args.library,
             studies_dir=args.studies,
+            console=console,
         )
         if "cache" in selected:
             results.append(res)
@@ -1560,64 +1702,52 @@ def main(argv: list[str]) -> None:
         before_len = len(results)
         try:
             if check == "env":
-                with console.status(
-                    f"Running CarlaBEV benchmark ({args.env_profile}) & replay..."
-                ):
-                    results.append(_check_env(out_dir, args.env_profile))
+                results.append(_check_env(out_dir, args.env_profile, console=console))
             elif check == "cache":
-                with console.status(
-                    f"Building {args.shards} shards, merging, verifying & freezing..."
-                ):
-                    ensure_library()
+                ensure_library()
             elif check == "vector":
                 db, mf = ensure_library()
-                with console.status(
-                    "Checking sync vs. async equivalence & throughput..."
-                ):
-                    results.append(
-                        _check_vector(
-                            db,
-                            mf,
-                            num_envs=args.num_envs,
-                            vector_steps=args.vector_steps,
-                            studies_dir=args.studies,
-                        )
-                    )
-            elif check == "resume":
-                db, mf = ensure_library()
-                with console.status(
-                    f"Running deterministic kill-and-resume on {device}..."
-                ):
-                    res, resume_ckpt, resume_spec = _check_resume(
-                        out_dir,
+                results.append(
+                    _check_vector(
                         db,
                         mf,
                         num_envs=args.num_envs,
+                        vector_steps=args.vector_steps,
+                        studies_dir=args.studies,
+                        console=console,
+                    )
+                )
+            elif check == "resume":
+                db, mf = ensure_library()
+                res, resume_ckpt, resume_spec = _check_resume(
+                    out_dir,
+                    db,
+                    mf,
+                    num_envs=args.num_envs,
+                    eval_envs=args.eval_envs,
+                    resume_steps=args.resume_steps,
+                    device=device,
+                    seed=args.seed,
+                    studies_dir=args.studies,
+                    console=console,
+                )
+                results.append(res)
+            elif check == "eval":
+                db, mf = ensure_library()
+                results.append(
+                    _check_eval(
+                        out_dir,
+                        db,
+                        mf,
+                        checkpoint_path=resume_ckpt,
+                        run_spec=resume_spec,
                         eval_envs=args.eval_envs,
-                        resume_steps=args.resume_steps,
                         device=device,
                         seed=args.seed,
                         studies_dir=args.studies,
+                        console=console,
                     )
-                    results.append(res)
-            elif check == "eval":
-                db, mf = ensure_library()
-                with console.status(
-                    "Checking fixed-list eval invariance, Parquet & rliable..."
-                ):
-                    results.append(
-                        _check_eval(
-                            out_dir,
-                            db,
-                            mf,
-                            checkpoint_path=resume_ckpt,
-                            run_spec=resume_spec,
-                            eval_envs=args.eval_envs,
-                            device=device,
-                            seed=args.seed,
-                            studies_dir=args.studies,
-                        )
-                    )
+                )
             elif check == "algo":
                 db, mf = ensure_library()
                 results.append(
