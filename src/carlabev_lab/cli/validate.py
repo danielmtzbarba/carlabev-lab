@@ -106,6 +106,35 @@ def _status_badge(status: Status) -> str:
     return styles[status]
 
 
+def _styled_summary(text: str) -> str:
+    """Colorize dot-separated summary segments without mutating plain JSON summaries."""
+    segments = text.split(" · ")
+    styled: list[str] = []
+    bad_tokens = ("FAIL", "DIFF", "ALLOWED", "<100%", "Error:")
+    good_tokens = (
+        "100% hits",
+        "bit-identical",
+        "rejected",
+        "0 route overlaps",
+        "exact",
+        "OK",
+        "PASS",
+        "weight diff 0.0e+00",
+    )
+    metric_tokens = ("sps", "scenes", "steps", "math (", "drive (")
+    for seg in segments:
+        safe = escape(seg)
+        if any(tok in seg for tok in bad_tokens):
+            styled.append(f"[bold red]{safe}[/bold red]")
+        elif any(tok in seg for tok in good_tokens):
+            styled.append(f"[green]{safe}[/green]")
+        elif any(tok in seg for tok in metric_tokens):
+            styled.append(f"[cyan]{safe}[/cyan]")
+        else:
+            styled.append(safe)
+    return " [dim]·[/dim] ".join(styled)
+
+
 def _render_vector_table(console: Console, details: dict[str, Any]) -> None:
     table = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan")
     table.add_column("Mode")
@@ -1208,7 +1237,10 @@ def _check_algo(
                 },
             )
             ckpt_every = max(steps // 4, 50_000)
-            console.print(f"  [bold cyan]▸ PPO driving PoC[/bold cyan] [dim](reward={mode})[/dim]")
+            console.print()
+            console.print(
+                f"  [bold cyan]▸ PPO driving PoC[/bold cyan] [dim](reward={mode})[/dim]"
+            )
             with Progress(
                 SpinnerColumn(),
                 TextColumn("    [bold cyan]{task.description}"),
@@ -1261,6 +1293,7 @@ def _check_algo(
                     on_step_progress=_on_step,
                     on_eval_summary=_on_eval,
                 )
+            console.print()
             elapsed_run = time.perf_counter() - t_run
             rows = JsonLines(run.root / "metrics.jsonl").rows()
             train_rows = [r for r in rows if "loss/policy" in r]
@@ -1434,8 +1467,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
 def _print_summary(
     console: Console, results: list[CheckResult], overall: Status, report_path: Path
 ) -> None:
+    console.print()
+    console.rule("[bold cyan]Validation Summary[/bold cyan]", align="left")
     table = Table(
-        title="Validation Summary",
         box=box.ROUNDED,
         header_style="bold white",
         expand=False,
@@ -1449,9 +1483,8 @@ def _print_summary(
             res.name,
             _status_badge(res.status),
             _fmt_duration(res.elapsed_s),
-            escape(res.summary),
+            _styled_summary(res.summary),
         )
-    console.print()
     console.print(table)
     total_s = sum(r.elapsed_s for r in results)
     console.print(
@@ -1620,13 +1653,13 @@ def main(argv: list[str]) -> None:
 
         if len(results) > before_len:
             res = results[-1]
-            console.print(
-                f"  {_status_badge(res.status)} [dim]({_fmt_duration(res.elapsed_s)})[/dim]  {escape(res.summary)}"
-            )
             if res.name == "vector" and res.details.get("benchmarks"):
                 _render_vector_table(console, res.details)
             elif res.name == "algo":
                 _render_algo_table(console, res.details)
+            console.print(
+                f"  {_status_badge(res.status)} [dim]({_fmt_duration(res.elapsed_s)})[/dim]  {_styled_summary(res.summary)}"
+            )
 
     overall: Status = (
         "FAIL"
