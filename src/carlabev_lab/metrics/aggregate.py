@@ -1,5 +1,6 @@
 """Per run means, then statistics across seeds (rliable)."""
 
+import warnings
 from collections.abc import Sequence
 
 import numpy as np
@@ -10,6 +11,24 @@ from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.metrics.driving_score import driving_score
 
 RATES = ("success", "collision", "timeout", "route_completion", "driving_score")
+
+
+def _interval_estimates(score_dict, func, *, reps: int, seed: int):
+    # rliable 1.2.0 forwards `random_state` to arch's bootstrap, which emits a
+    # deprecation FutureWarning on newer arch releases.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"random_state is deprecated",
+            category=FutureWarning,
+            module=r"arch\.bootstrap",
+        )
+        return library.get_interval_estimates(
+            score_dict,
+            func,
+            reps=reps,
+            random_state=np.random.RandomState(seed),
+        )
 
 
 def summarize_eval_records(records: Sequence[EpisodeRecord]) -> dict[str, float]:
@@ -74,11 +93,11 @@ def summarise(episodes: pd.DataFrame, *, reps: int = 2000, seed: int = 0):
         for metric in RATES:
             matrix = _matrix(runs, metric)
             per_seed = matrix.mean(axis=1)
-            points, intervals = library.get_interval_estimates(
+            points, intervals = _interval_estimates(
                 {group: matrix},
                 lambda x: np.array([metrics.aggregate_iqm(x)]),
                 reps=reps,
-                random_state=np.random.RandomState(seed),
+                seed=seed,
             )
             rows.append(
                 {
@@ -106,11 +125,11 @@ def probability_of_improvement(
 ) -> tuple[float, float, float]:
     runs = per_run(episodes)
     pair = tuple(_matrix(runs[runs["group"] == g], metric) for g in (a, b))
-    points, intervals = library.get_interval_estimates(
+    points, intervals = _interval_estimates(
         {"pair": pair},
         metrics.probability_of_improvement,
         reps=reps,
-        random_state=np.random.RandomState(seed),
+        seed=seed,
     )
     low, high = np.asarray(intervals["pair"]).ravel()
     return float(points["pair"]), float(low), float(high)

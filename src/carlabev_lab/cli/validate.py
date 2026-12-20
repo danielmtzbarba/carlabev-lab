@@ -1504,6 +1504,7 @@ def main(argv: list[str]) -> None:
     total_checks = len(selected)
     for idx, check in enumerate(selected, start=1):
         title = CHECK_TITLES.get(check, check)
+        console.print()
         console.rule(
             f"[bold cyan][{idx}/{total_checks}] {check}[/bold cyan] — {title}",
             align="left",
