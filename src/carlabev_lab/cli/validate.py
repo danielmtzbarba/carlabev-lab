@@ -7,8 +7,10 @@ import io
 import json
 import multiprocessing
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -304,7 +306,8 @@ def _library_run_spec(
     manifest: SceneManifest,
     experiment: str,
     profiles: list[str] | None = None,
-    vector: Literal["sync", "async"] = "sync",
+    vector: Literal["sync", "async"] = "async",
+    train_vary: bool = False,
     max_episode_duration_s: float | None = None,
     algorithm_params: dict[str, Any] | None = None,
 ) -> RunSpec:
@@ -331,6 +334,7 @@ def _library_run_spec(
         "manifest": str(manifest_path),
         "split": "train",
         "order": "shuffled",
+        "vary": train_vary,
     }
     eval_params: dict[str, Any] = {
         "manifest": str(manifest_path),
@@ -454,45 +458,81 @@ def _check_env(out_dir: Path, profile: str, *, console: Console) -> CheckResult:
     )
 
 
-def _build_one_shard(args: tuple[str, int, int, int, str]) -> str:
-    suite, scenes_per_profile, shards, idx, shard_db = args
+def _build_one_shard(
+    args: tuple[str, int | None, list[str] | None, int, int, str],
+) -> str:
+    suite, scenes_per_profile, profiles, shards, idx, shard_db = args
+    cli_args = [
+        "--suite",
+        suite,
+        "--shards",
+        str(shards),
+        "--shard-index",
+        str(idx),
+        "--out",
+        shard_db,
+    ]
+    if scenes_per_profile is not None:
+        cli_args += ["--episodes-per-profile", str(scenes_per_profile)]
+    if profiles is not None:
+        cli_args += ["--profiles", *profiles]
     with redirect_stdout(io.StringIO()):
-        scene_cli.build(
-            [
-                "--suite",
-                suite,
-                "--episodes-per-profile",
-                str(scenes_per_profile),
-                "--shards",
-                str(shards),
-                "--shard-index",
-                str(idx),
-                "--out",
-                shard_db,
-            ]
-        )
+        scene_cli.build(cli_args)
     return shard_db
+
+
+def _stage_to_local_scratch(
+    db_path: Path, manifest_path: Path
+) -> tuple[Path, Path, bool]:
+    """Copy a frozen SQLite library onto node-local scratch ($TMPDIR) when available."""
+    tmpdir = os.environ.get("TMPDIR")
+    if not tmpdir:
+        return db_path, manifest_path, False
+    scratch_root = Path(tmpdir)
+    if not scratch_root.is_dir() or not os.access(scratch_root, os.W_OK):
+        return db_path, manifest_path, False
+    try:
+        if db_path.resolve().is_relative_to(scratch_root.resolve()):
+            return db_path, manifest_path, False
+    except ValueError:
+        pass
+    stage_dir = scratch_root / f"carlabev_val_{os.getpid()}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged_db = stage_dir / db_path.name
+    staged_manifest = stage_dir / manifest_path.name
+    if not staged_db.exists():
+        shutil.copy2(db_path, staged_db)
+    if not staged_manifest.exists():
+        shutil.copy2(manifest_path, staged_manifest)
+    return staged_db, staged_manifest, True
 
 
 def _build_or_reuse_library(
     out_dir: Path,
     *,
     suite: str,
-    scenes_per_profile: int,
+    scenes_per_profile: int | None,
+    profiles: list[str] | None,
     shards: int,
     existing_library: Path | None,
     studies_dir: Path,
     console: Console,
 ) -> tuple[CheckResult, Path, Path]:
     started = time.perf_counter()
-    build_units = 0 if existing_library is not None else (max(1, shards) + (1 if shards > 1 else 0))
+    build_units = (
+        0
+        if existing_library is not None
+        else (max(1, shards) + (1 if shards > 1 else 0))
+    )
     total_units = build_units + 4  # verify, replay, freeze+miss, strict protocol hits
 
     with _make_progress(console) as progress:
         task = progress.add_task(
             "cache",
             total=total_units,
-            stats="reusing library..." if existing_library else f"building {shards} shard(s)...",
+            stats="reusing library..."
+            if existing_library
+            else f"building {shards} shard(s)...",
         )
         done_units = 0
         if existing_library is not None:
@@ -504,54 +544,67 @@ def _build_or_reuse_library(
             db_path = lib_dir / "validation_nav.db"
             manifest_path = default_manifest_path(db_path)
             if shards <= 1:
+                cli_args = [
+                    "--suite",
+                    suite,
+                    "--shards",
+                    "1",
+                    "--out",
+                    str(db_path),
+                ]
+                if scenes_per_profile is not None:
+                    cli_args += ["--episodes-per-profile", str(scenes_per_profile)]
+                if profiles is not None:
+                    cli_args += ["--profiles", *profiles]
                 with redirect_stdout(io.StringIO()):
-                    scene_cli.build(
-                        [
-                            "--suite",
-                            suite,
-                            "--episodes-per-profile",
-                            str(scenes_per_profile),
-                            "--shards",
-                            "1",
-                            "--out",
-                            str(db_path),
-                        ]
-                    )
+                    scene_cli.build(cli_args)
                 done_units += 1
                 progress.update(task, completed=done_units, stats="verifying library...")
             else:
-                jobs = [
-                    (
-                        suite,
-                        scenes_per_profile,
-                        shards,
-                        idx,
-                        str(lib_dir / f"shard_{idx}.db"),
-                    )
-                    for idx in range(shards)
-                ]
-                ctx = multiprocessing.get_context("spawn")
-                shard_dbs: list[Path] = []
-                with ProcessPoolExecutor(max_workers=shards, mp_context=ctx) as pool:
-                    futures = [pool.submit(_build_one_shard, job) for job in jobs]
-                    for fut in as_completed(futures):
-                        shard_dbs.append(Path(fut.result()))
-                        done_units += 1
-                        progress.update(
-                            task,
-                            completed=done_units,
-                            stats=f"built {len(shard_dbs)}/{shards} shards",
+                # Build shards on local $TMPDIR when available for faster SQLite writes.
+                scratch_base = os.environ.get("TMPDIR")
+                with tempfile.TemporaryDirectory(
+                    prefix="carlabev_shards_",
+                    dir=scratch_base
+                    if scratch_base and Path(scratch_base).is_dir()
+                    else str(lib_dir),
+                ) as shard_tmp:
+                    shard_root = Path(shard_tmp)
+                    jobs = [
+                        (
+                            suite,
+                            scenes_per_profile,
+                            profiles,
+                            shards,
+                            idx,
+                            str(shard_root / f"shard_{idx}.db"),
                         )
-                progress.update(task, stats=f"merging {shards} shards...")
-                with redirect_stdout(io.StringIO()):
-                    scene_cli.merge(
-                        [
-                            "--out",
-                            str(db_path),
-                            "--inputs",
-                            *[str(p) for p in sorted(shard_dbs)],
-                        ]
-                    )
+                        for idx in range(shards)
+                    ]
+                    ctx = multiprocessing.get_context("spawn")
+                    shard_dbs: list[Path] = []
+                    with ProcessPoolExecutor(
+                        max_workers=shards, mp_context=ctx
+                    ) as pool:
+                        futures = [pool.submit(_build_one_shard, job) for job in jobs]
+                        for fut in as_completed(futures):
+                            shard_dbs.append(Path(fut.result()))
+                            done_units += 1
+                            progress.update(
+                                task,
+                                completed=done_units,
+                                stats=f"built {len(shard_dbs)}/{shards} shards",
+                            )
+                    progress.update(task, stats=f"merging {shards} shards...")
+                    with redirect_stdout(io.StringIO()):
+                        scene_cli.merge(
+                            [
+                                "--out",
+                                str(db_path),
+                                "--inputs",
+                                *[str(p) for p in sorted(shard_dbs)],
+                            ]
+                        )
                 done_units += 1
                 progress.update(task, completed=done_units, stats="verifying library...")
 
@@ -1290,6 +1343,8 @@ def _check_algo(
     study: str,
     experiment: str,
     profiles: list[str] | None,
+    vector: Literal["sync", "async"],
+    train_vary: bool,
     steps: int,
     eval_every: int,
     math_steps: int,
@@ -1381,6 +1436,8 @@ def _check_algo(
                 manifest=manifest,
                 experiment=f"{experiment}_val_{mode}",
                 profiles=profiles,
+                vector=vector,
+                train_vary=train_vary,
                 algorithm_params={
                     "total_timesteps": steps,
                     "reward": mode,
@@ -1389,7 +1446,8 @@ def _check_algo(
             ckpt_every = max(steps // 4, 50_000)
             console.print()
             console.print(
-                f"  [bold cyan]▸ PPO driving PoC[/bold cyan] [dim](reward={mode})[/dim]"
+                f"  [bold cyan]▸ PPO driving PoC[/bold cyan] "
+                f"[dim](reward={mode}, vector={vector}, vary={train_vary})[/dim]"
             )
             with _make_progress(console, indent="    ") as progress:
                 task_id = progress.add_task(
@@ -1412,6 +1470,7 @@ def _check_algo(
                         f"    [dim]eval @{step_now:>10,}[/dim]  │  "
                         f"succ [bold]{s['eval/success'] * 100:5.1f}%[/bold]  │  "
                         f"coll {s['eval/collision'] * 100:5.1f}%  │  "
+                        f"to {s['eval/timeout'] * 100:5.1f}%  │  "
                         f"rc {s['eval/route_completion'] * 100:5.1f}%  │  "
                         f"DS {s['eval/driving_score']:.3f}  │  "
                         f"ret {s['eval/return']:+6.1f}"
@@ -1519,6 +1578,17 @@ def _check_algo(
                     for k, v in final_eval.items()
                     if k.startswith("eval/")
                 },
+                "eval_curve": [
+                    {
+                        "step": int(r["step"]),
+                        **{
+                            k: round(float(v), 4)
+                            for k, v in r.items()
+                            if k.startswith("eval/")
+                        },
+                    }
+                    for r in eval_rows
+                ],
                 "improved": improved,
             }
 
@@ -1564,15 +1634,26 @@ def parse(argv: list[str]) -> argparse.Namespace:
         help="Output directory (default: runs/validate/<timestamp>)",
     )
     parser.add_argument("--num-envs", type=int, default=14)
-    parser.add_argument("--eval-envs", type=int, default=4)
+    parser.add_argument("--eval-envs", type=int, default=8)
+    parser.add_argument(
+        "--vector",
+        choices=("async", "sync"),
+        default="async",
+        help="Vector env backend for algo training & eval (default: async)",
+    )
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--env-profile", choices=("quick", "standard"), default="quick"
     )
     parser.add_argument("--suite", default=str(DEFAULT_SUITE))
-    parser.add_argument("--scenes-per-profile", type=int, default=20)
-    parser.add_argument("--shards", type=int, default=4)
+    parser.add_argument(
+        "--scenes-per-profile",
+        type=int,
+        default=None,
+        help="Override every split's episodes/profile (default: use suite YAML splits)",
+    )
+    parser.add_argument("--shards", type=int, default=8)
     parser.add_argument(
         "--library",
         type=Path,
@@ -1584,6 +1665,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--steps", type=int, default=1_000_000)
     parser.add_argument("--eval-every", type=int, default=200_000)
     parser.add_argument("--math-steps", type=int, default=24_576)
+    parser.add_argument(
+        "--no-vary",
+        action="store_true",
+        help="Disable Layer-3 spawn variation during algo training",
+    )
     parser.add_argument(
         "--reward-modes",
         nargs="+",
@@ -1654,10 +1740,10 @@ def main(argv: list[str]) -> None:
         Panel.fit(
             f"[bold]Checks:[/bold] {', '.join(selected)}\n"
             f"[bold]Device:[/bold] {gpu_label}  |  "
-            f"[bold]Envs:[/bold] {args.num_envs} (eval {args.eval_envs})\n"
+            f"[bold]Envs:[/bold] {args.num_envs} ({args.vector}, eval {args.eval_envs})\n"
             f"[bold]Algo PoC:[/bold] {args.steps:,} steps  |  "
             f"rewards={', '.join(args.reward_modes)}  |  "
-            f"profiles={', '.join(args.profiles)}\n"
+            f"profiles={', '.join(args.profiles)}  |  vary={not args.no_vary}\n"
             f"[bold]Output:[/bold] {out_dir}",
             title="[bold cyan]CarlaBEV Validation Suite[/bold cyan]",
             border_style="cyan",
@@ -1667,17 +1753,20 @@ def main(argv: list[str]) -> None:
     results: list[CheckResult] = []
     db_path: Path | None = None
     manifest_path: Path | None = None
+    staged_db: Path | None = None
+    staged_manifest: Path | None = None
     resume_ckpt: Path | None = None
     resume_spec: RunSpec | None = None
 
     def ensure_library() -> tuple[Path, Path]:
-        nonlocal db_path, manifest_path
-        if db_path is not None and manifest_path is not None:
-            return db_path, manifest_path
+        nonlocal db_path, manifest_path, staged_db, staged_manifest
+        if staged_db is not None and staged_manifest is not None:
+            return staged_db, staged_manifest
         res, db_path, manifest_path = _build_or_reuse_library(
             out_dir,
             suite=args.suite,
             scenes_per_profile=args.scenes_per_profile,
+            profiles=profiles,
             shards=args.shards,
             existing_library=args.library,
             studies_dir=args.studies,
@@ -1687,7 +1776,12 @@ def main(argv: list[str]) -> None:
             results.append(res)
         elif res.status == "FAIL":
             raise RuntimeError(f"Failed to prepare validation library: {res.summary}")
-        return db_path, manifest_path
+        staged_db, staged_manifest, was_staged = _stage_to_local_scratch(
+            db_path, manifest_path
+        )
+        if was_staged:
+            res.details["staged_tmpdir"] = str(staged_db)
+        return staged_db, staged_manifest
 
     total_checks = len(selected)
     for idx, check in enumerate(selected, start=1):
@@ -1756,6 +1850,8 @@ def main(argv: list[str]) -> None:
                         study=args.study,
                         experiment=args.experiment,
                         profiles=profiles,
+                        vector=args.vector,
+                        train_vary=not args.no_vary,
                         steps=args.steps,
                         eval_every=args.eval_every,
                         math_steps=args.math_steps,

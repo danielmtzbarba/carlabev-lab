@@ -60,6 +60,12 @@ def build(argv: list[str]) -> None:
         "--splits", nargs="+", choices=ALL_SPLITS, default=None, help="Splits to build"
     )
     parser.add_argument(
+        "--profiles",
+        nargs="+",
+        default=None,
+        help="Optional subset of suite profile ids to build",
+    )
+    parser.add_argument(
         "--episodes-per-profile",
         type=int,
         default=None,
@@ -84,6 +90,7 @@ def build(argv: list[str]) -> None:
         planned = plan_suite(
             suite,
             splits=args.splits,
+            profiles=args.profiles,
             episodes_per_profile=args.episodes_per_profile,
             shard_index=shard_idx,
             num_shards=args.shards,
@@ -100,6 +107,7 @@ def build(argv: list[str]) -> None:
                 planned = plan_suite(
                     suite,
                     splits=args.splits,
+                    profiles=args.profiles,
                     episodes_per_profile=args.episodes_per_profile,
                     shard_index=idx,
                     num_shards=args.shards,

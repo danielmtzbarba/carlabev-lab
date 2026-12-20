@@ -129,6 +129,7 @@ def plan_suite(
     suite: SuiteSpec,
     *,
     splits: tuple[SplitName, ...] | list[SplitName] | None = None,
+    profiles: tuple[str, ...] | list[str] | None = None,
     episodes_per_profile: int | None = None,
     shard_index: int = 0,
     num_shards: int = 1,
@@ -140,6 +141,18 @@ def plan_suite(
         raise ValueError(f"shard_index must be in [0, {num_shards}), got {shard_index}")
 
     selected = tuple(splits) if splits is not None else tuple(suite.splits)
+    if profiles is not None:
+        known = {p.id for p in suite.profiles}
+        unknown = [pid for pid in profiles if pid not in known]
+        if unknown:
+            raise KeyError(
+                f"Unknown profile(s) {unknown} in suite {suite.suite_id!r}; "
+                f"available: {sorted(known)}"
+            )
+        selected_profiles = [p for p in suite.profiles if p.id in set(profiles)]
+    else:
+        selected_profiles = list(suite.profiles)
+
     planned: list[PlannedScene] = []
     for split in selected:
         if split not in suite.splits:
@@ -149,7 +162,7 @@ def plan_suite(
             if episodes_per_profile is not None
             else suite.splits[split].episodes_per_profile
         )
-        for profile in suite.profiles:
+        for profile in selected_profiles:
             for episode_index in range(count):
                 seeds = {
                     f"{kind}_seed": derive_component_seed(

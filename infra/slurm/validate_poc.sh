@@ -52,13 +52,17 @@ if [[ -n "${LIBRARY:-}" ]]; then
     fi
 fi
 
+if [[ -n "${SCENES_PER_PROFILE:-}" ]]; then
+    extra+=(--scenes-per-profile "${SCENES_PER_PROFILE}")
+fi
+
 # shellcheck disable=SC2086
 srun ${DRL} validate \
     --checks "${checks[@]}" \
+    --vector "${VECTOR:-async}" \
     --num-envs "${SLURM_CPUS_PER_TASK}" \
-    --eval-envs "${EVAL_ENVS:-4}" \
-    --scenes-per-profile "${SCENES_PER_PROFILE:-20}" \
-    --shards "${SHARDS:-4}" \
+    --eval-envs "${EVAL_ENVS:-8}" \
+    --shards "${SHARDS:-${SLURM_CPUS_PER_TASK}}" \
     --steps "${STEPS:-1000000}" \
     --eval-every "${EVAL_EVERY:-200000}" \
     --reward-modes "${reward_modes[@]}" \

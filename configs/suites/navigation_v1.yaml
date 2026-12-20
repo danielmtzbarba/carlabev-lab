@@ -9,7 +9,7 @@ env:
 
 splits:
   train:
-    episodes_per_profile: 250
+    episodes_per_profile: 1000
   tuning:
     episodes_per_profile: 50
   eval:
