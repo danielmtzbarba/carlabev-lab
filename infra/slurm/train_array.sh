@@ -9,6 +9,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=14
+#SBATCH --mem-per-cpu=4000
 #SBATCH --gres=gpu:1
 #SBATCH --time=04:00:00
 
@@ -26,8 +27,14 @@ fi
 experiment="${experiments[index / ${#seeds[@]}]}"
 seed="${seeds[index % ${#seeds[@]}]}"
 
-export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 SDL_VIDEODRIVER=dummy
+export PYTHONUNBUFFERED=1 SDL_VIDEODRIVER=dummy
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 cd "${SLURM_SUBMIT_DIR}"
+
+DRL="${SLURM_SUBMIT_DIR}/.venv/bin/drl"
+if [[ ! -x "${DRL}" ]]; then
+    DRL="uv run --offline --no-sync --locked drl"
+fi
 
 resume=()
 if [[ -f "runs/${STUDY}/${experiment}/seed_${seed}/checkpoints/last.pt" ]]; then
@@ -39,7 +46,8 @@ if [[ -n "${FINAL_EVAL_EPISODES:-}" ]]; then
     extra+=(--final-eval-episodes "${FINAL_EVAL_EPISODES}")
 fi
 
-srun uv run --locked drl train "${STUDY}" "${experiment}" --seed "${seed}" \
+# shellcheck disable=SC2086
+srun ${DRL} train "${STUDY}" "${experiment}" --seed "${seed}" \
     --num-envs "${SLURM_CPUS_PER_TASK}" \
     "${extra[@]}" \
     "${resume[@]}"

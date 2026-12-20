@@ -16,13 +16,20 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=14
+#SBATCH --mem-per-cpu=4000
 #SBATCH --gres=gpu:1
 #SBATCH --time=03:00:00
 
 set -euo pipefail
 
-export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 SDL_VIDEODRIVER=dummy
+export PYTHONUNBUFFERED=1 SDL_VIDEODRIVER=dummy
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 cd "${SLURM_SUBMIT_DIR}"
+
+DRL="${SLURM_SUBMIT_DIR}/.venv/bin/drl"
+if [[ ! -x "${DRL}" ]]; then
+    DRL="uv run --offline --no-sync --locked drl"
+fi
 
 read -ra checks <<<"${CHECKS:-all}"
 read -ra reward_modes <<<"${REWARD_MODES:-clip normalize}"
@@ -33,10 +40,20 @@ if [[ -n "${OUT:-}" ]]; then
     extra+=(--out "${OUT}")
 fi
 if [[ -n "${LIBRARY:-}" ]]; then
-    extra+=(--library "${LIBRARY}")
+    # Stage frozen library onto node-local NVMe ($TMPDIR) when available.
+    if [[ -n "${TMPDIR:-}" && -d "${TMPDIR}" ]]; then
+        base="$(basename "${LIBRARY}")"
+        manifest="${LIBRARY%.db}.manifest.json"
+        cp "${LIBRARY}" "${TMPDIR}/${base}"
+        [[ -f "${manifest}" ]] && cp "${manifest}" "${TMPDIR}/${base%.db}.manifest.json"
+        extra+=(--library "${TMPDIR}/${base}")
+    else
+        extra+=(--library "${LIBRARY}")
+    fi
 fi
 
-srun uv run --locked drl validate \
+# shellcheck disable=SC2086
+srun ${DRL} validate \
     --checks "${checks[@]}" \
     --num-envs "${SLURM_CPUS_PER_TASK}" \
     --eval-envs "${EVAL_ENVS:-4}" \
