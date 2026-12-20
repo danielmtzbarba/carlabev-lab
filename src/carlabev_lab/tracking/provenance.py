@@ -11,7 +11,15 @@ from pathlib import Path
 
 import torch
 
-PACKAGES = ("carlabev", "carlabev-lab", "gymnasium", "numpy", "optuna", "torch")
+PACKAGES = (
+    "carlabev",
+    "carlabev-lab",
+    "gymnasium",
+    "numpy",
+    "optuna",
+    "pyarrow",
+    "torch",
+)
 
 
 def _git(repo: Path, *args: str) -> str | None:

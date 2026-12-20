@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
@@ -9,6 +10,13 @@ class MetricSink(Protocol):
     def log(self, metrics: Mapping[str, float], step: int) -> None: ...
 
     def close(self) -> None: ...
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.tmp")
+    partial.write_text(text, encoding="utf-8")
+    os.replace(partial, path)
 
 
 class CsvTable:
@@ -49,13 +57,55 @@ class CsvTable:
             self._write([row for row in self.rows() if int(row["step"]) <= step])
 
 
+class JsonLinesTable:
+    """Append-only JSONL episode log with atomic truncation on resume."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def rows(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        with self.path.open(encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
+    def append(self, rows: list[dict]) -> None:
+        if not rows:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row) + "\n")
+
+    def truncate(self, step: int) -> None:
+        if not self.path.exists():
+            return
+        kept = [row for row in self.rows() if int(row["step"]) <= step]
+        payload = "".join(json.dumps(row) + "\n" for row in kept)
+        _atomic_write_text(self.path, payload)
+
+
 class JsonLines:
     def __init__(self, path: Path):
         self.path = path
 
+    def rows(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        with self.path.open(encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
     def log(self, metrics, step):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"step": step, **metrics}) + "\n")
+
+    def truncate(self, step: int) -> None:
+        if not self.path.exists():
+            return
+        kept = [row for row in self.rows() if int(row["step"]) <= step]
+        payload = "".join(json.dumps(row) + "\n" for row in kept)
+        _atomic_write_text(self.path, payload)
 
     def close(self):
         pass

@@ -60,6 +60,22 @@ def decayed(start: float, factor: float, progress: float, mode: Decay) -> float:
     return start
 
 
+def _slot_value(mapping: dict | None, key: str, slot: int, default=None):
+    if not mapping or key not in mapping:
+        return default
+    mask = mapping.get(f"_{key}")
+    if mask is not None and not mask[slot]:
+        return default
+    return mapping[key][slot]
+
+
+def _explained_variance(y_pred: np.ndarray, y_true: np.ndarray) -> float:
+    var_y = float(np.var(y_true))
+    if var_y <= 1e-12:
+        return float("nan")
+    return float(1.0 - np.var(y_true - y_pred) / var_y)
+
+
 @ALGORITHMS.register("ppo")
 class PPO:
     Params = Params
@@ -93,10 +109,20 @@ class PPO:
         self.global_step = 0
         self.iteration = 0
         self.returns = deque(maxlen=50)
+        self.lengths = deque(maxlen=50)
+        self.successes = deque(maxlen=50)
+        self.collisions = deque(maxlen=50)
+        self.timeouts = deque(maxlen=50)
+        self.route_completions = deque(maxlen=50)
         self.episodes: list[dict] = []
         self.return_stats = RunningStats()
         self.value_stats = RunningStats()
         self.discounted = np.zeros(num_envs)
+        self.slot_scene_keys: list[str | None] = [None] * num_envs
+        self.slot_cache_hits: list[bool | None] = [None] * num_envs
+        self._iter_resets = 0
+        self._iter_cache_obs = 0
+        self._iter_cache_hits = 0
         self._allocate(num_envs)
         self.next_obs = None
 
@@ -131,8 +157,27 @@ class PPO:
         return torch.as_tensor(np.asarray(array), dtype=dtype, device=self.device)
 
     def _reset(self, mask: np.ndarray):
+        mask = np.asarray(mask, dtype=bool)
         seeds, options = self.protocol.reset_args(mask)
-        return self.envs.reset(seed=seeds, options=options)[0]
+        obs, reset_info = self.envs.reset(seed=seeds, options=options)
+        info = reset_info if isinstance(reset_info, dict) else {}
+        cache = info.get("scene_cache")
+        descriptor = info.get("scene_descriptor")
+        for slot in np.flatnonzero(mask):
+            self._iter_resets += 1
+            hit = _slot_value(cache, "hit", slot)
+            if hit is not None:
+                hit_bool = bool(hit)
+                self.slot_cache_hits[slot] = hit_bool
+                self._iter_cache_obs += 1
+                self._iter_cache_hits += int(hit_bool)
+            else:
+                self.slot_cache_hits[slot] = None
+            key = _slot_value(descriptor, "scene_key", slot) or _slot_value(
+                cache, "scene_key", slot
+            )
+            self.slot_scene_keys[slot] = str(key) if key else None
+        return obs
 
     def _restart(self) -> None:
         self.next_obs = self._reset(np.ones(self.envs.num_envs, dtype=bool))
@@ -152,18 +197,46 @@ class PPO:
         self.discounted[done] = 0.0
         return np.clip(reward / (self.return_stats.std + 1e-8), -10, 10)
 
-    def _record(self, info: dict, done: np.ndarray) -> None:
+    def _record(
+        self,
+        info: dict,
+        done: np.ndarray,
+        terminated: np.ndarray,
+        truncated: np.ndarray,
+    ) -> None:
         episode = info["episode_info"]
         for slot in np.flatnonzero(done):
-            self.returns.append(float(episode["return"][slot]))
-            self.episodes.append(
-                {
-                    "step": self.global_step,
-                    "return": float(episode["return"][slot]),
-                    "length": int(episode["length"][slot]),
-                    "termination": str(episode["termination"][slot]),
-                }
+            ret = float(episode["return"][slot])
+            length = int(episode["length"][slot])
+            termination = str(episode["termination"][slot])
+            raw_progress = _slot_value(episode, "final_progress", slot)
+            route_completion = (
+                float(np.clip(float(raw_progress), 0.0, 1.0))
+                if raw_progress is not None
+                else None
             )
+            self.returns.append(ret)
+            self.lengths.append(length)
+            self.successes.append(float(termination == "success"))
+            self.collisions.append(float(termination == "collision"))
+            self.timeouts.append(float(termination == "max_actions"))
+            if route_completion is not None:
+                self.route_completions.append(route_completion)
+            row = {
+                "step": self.global_step,
+                "return": ret,
+                "length": length,
+                "termination": termination,
+                "terminated": bool(terminated[slot]),
+                "truncated": bool(truncated[slot]),
+            }
+            if route_completion is not None:
+                row["route_completion"] = route_completion
+            if self.slot_scene_keys[slot] is not None:
+                row["scene_key"] = self.slot_scene_keys[slot]
+            if self.slot_cache_hits[slot] is not None:
+                row["cache_hit"] = self.slot_cache_hits[slot]
+            self.episodes.append(row)
 
     @torch.no_grad()
     def _collect(self) -> None:
@@ -191,7 +264,7 @@ class PPO:
                     self.params.gamma * self._denormalize(self.model.value(final))
                 )
             if done.any():
-                self._record(info, done)
+                self._record(info, done, terminated, truncated)
                 self.protocol.update(sum(self.returns) / len(self.returns))
                 obs = self._reset(done)
             self.next_obs, self.next_done = obs, done
@@ -221,10 +294,16 @@ class PPO:
 
     def _update(self, advantages, returns, clip: float, ent: float, vf: float):
         p = self.params
-        values = self.values.reshape(-1)
-        returns = returns.reshape(-1)
+        raw_values = self.values.reshape(-1)
+        raw_returns = returns.reshape(-1)
+        raw_values_np = raw_values.detach().cpu().numpy()
+        raw_returns_np = raw_returns.detach().cpu().numpy()
+        explained_var = _explained_variance(raw_values_np, raw_returns_np)
+
+        values = raw_values
+        returns = raw_returns
         if p.normalize_returns:
-            self.value_stats.update(returns.cpu().numpy())
+            self.value_stats.update(raw_returns_np)
             mean, std = self.value_stats.mean, self.value_stats.std + 1e-8
             values, returns = (values - mean) / std, (returns - mean) / std
         obs = self.obs.flatten(0, 1)
@@ -232,7 +311,12 @@ class PPO:
         log_probs = self.log_probs.reshape(-1)
         advantages = advantages.reshape(-1)
 
+        policy_losses, value_losses, entropies = [], [], []
+        kls, clipfracs, grad_norms = [], [], []
+        epochs_run = 0
+
         for _ in range(p.update_epochs):
+            epochs_run += 1
             order = self.rng.permutation(self.batch_size)
             for start in range(0, self.batch_size, self.minibatch_size):
                 batch = order[start : start + self.minibatch_size]
@@ -243,6 +327,7 @@ class PPO:
                 ratio = log_ratio.exp()
                 with torch.no_grad():
                     kl = ((ratio - 1) - log_ratio).mean().item()
+                    clipfrac = ((ratio - 1.0).abs() > clip).float().mean().item()
 
                 adv = advantages[batch]
                 if p.norm_adv:
@@ -262,37 +347,89 @@ class PPO:
                 loss = policy_loss - ent * entropy.mean() + vf * value_loss
                 self.optimizer.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(self.model.parameters(), p.max_grad_norm)
+                grad_norm = float(
+                    nn.utils.clip_grad_norm_(self.model.parameters(), p.max_grad_norm)
+                )
                 self.optimizer.step()
+
+                policy_losses.append(policy_loss.item())
+                value_losses.append(value_loss.item())
+                entropies.append(entropy.mean().item())
+                kls.append(kl)
+                clipfracs.append(clipfrac)
+                grad_norms.append(grad_norm)
             if p.target_kl is not None and kl > p.target_kl:
                 break
 
-        return {
-            "loss/policy": policy_loss.item(),
-            "loss/value": value_loss.item(),
-            "loss/entropy": entropy.mean().item(),
-            "loss/kl": kl,
+        metrics = {
+            "loss/policy": float(np.mean(policy_losses)),
+            "loss/value": float(np.mean(value_losses)),
+            "loss/entropy": float(np.mean(entropies)),
+            "loss/kl": float(np.mean(kls)),
+            "diagnostics/clipfrac": float(np.mean(clipfracs)),
+            "diagnostics/grad_norm": float(np.mean(grad_norms)),
+            "diagnostics/epochs_run": float(epochs_run),
+            "diagnostics/value_mean": float(np.mean(raw_values_np)),
+            "diagnostics/return_mean": float(np.mean(raw_returns_np)),
+            "diagnostics/return_std": float(np.std(raw_returns_np)),
         }
+        if np.isfinite(explained_var):
+            metrics["diagnostics/explained_variance"] = explained_var
+        if p.reward == "normalize":
+            metrics["diagnostics/reward_norm_std"] = float(self.return_stats.std)
+        if p.normalize_returns:
+            metrics["diagnostics/value_norm_mean"] = float(self.value_stats.mean)
+            metrics["diagnostics/value_norm_std"] = float(self.value_stats.std)
+        return metrics
 
     def step(self) -> dict[str, float]:
+        self._iter_resets = 0
+        self._iter_cache_obs = 0
+        self._iter_cache_hits = 0
         if self.next_obs is None:
             self._restart()
         p, started = self.params, time.perf_counter()
         progress = self.iteration / self.iterations
+        lr = (1 - progress) * p.learning_rate if p.anneal_lr else p.learning_rate
         if p.anneal_lr:
-            self.optimizer.param_groups[0]["lr"] = (1 - progress) * p.learning_rate
+            self.optimizer.param_groups[0]["lr"] = lr
         ent = decayed(p.ent_coef, p.ent_decay_factor, progress, p.ent_decay)
         vf = decayed(p.vf_coef, p.vf_decay_factor, progress, p.vf_decay)
         clip = decayed(p.clip_coef, p.clip_decay_factor, progress, p.clip_decay)
 
+        t_collect = time.perf_counter()
         self._collect()
+        collect_s = time.perf_counter() - t_collect
+
+        t_update = time.perf_counter()
         metrics = self._update(*self._advantages(), clip, ent, vf)
+        update_s = time.perf_counter() - t_update
+
         self.iteration += 1
-        metrics["speed/steps_per_second"] = self.batch_size / (
-            time.perf_counter() - started
-        )
+        elapsed = time.perf_counter() - started
+        metrics["speed/steps_per_second"] = self.batch_size / elapsed
+        metrics["speed/collect_s"] = collect_s
+        metrics["speed/update_s"] = update_s
+        metrics["schedule/lr"] = float(lr)
+        metrics["schedule/ent_coef"] = float(ent)
+        metrics["schedule/vf_coef"] = float(vf)
+        metrics["schedule/clip_coef"] = float(clip)
+        if self._iter_resets > 0:
+            metrics["cache/resets"] = float(self._iter_resets)
+        if self._iter_cache_obs > 0:
+            metrics["cache/hit_rate"] = self._iter_cache_hits / self._iter_cache_obs
         if self.returns:
             metrics["episode/return"] = sum(self.returns) / len(self.returns)
+            metrics["episode/length"] = sum(self.lengths) / len(self.lengths)
+            metrics["episode/success_rate"] = sum(self.successes) / len(self.successes)
+            metrics["episode/collision_rate"] = sum(self.collisions) / len(
+                self.collisions
+            )
+            metrics["episode/timeout_rate"] = sum(self.timeouts) / len(self.timeouts)
+        if self.route_completions:
+            metrics["episode/route_completion"] = sum(self.route_completions) / len(
+                self.route_completions
+            )
         return metrics
 
     # --- resume ----------------------------------------------------------
@@ -307,6 +444,11 @@ class PPO:
             "cuda_rng": torch.cuda.get_rng_state() if "cuda" in self.device else None,
             "protocol": self.protocol.state_dict(),
             "returns": list(self.returns),
+            "lengths": list(self.lengths),
+            "successes": list(self.successes),
+            "collisions": list(self.collisions),
+            "timeouts": list(self.timeouts),
+            "route_completions": list(self.route_completions),
             "return_stats": self.return_stats.state_dict(),
             "value_stats": self.value_stats.state_dict(),
             "global_step": self.global_step,
@@ -325,6 +467,11 @@ class PPO:
             torch.cuda.set_rng_state(state["cuda_rng"].cpu())
         self.protocol.load_state_dict(state["protocol"])
         self.returns = deque(state["returns"], maxlen=50)
+        self.lengths = deque(state.get("lengths", []), maxlen=50)
+        self.successes = deque(state.get("successes", []), maxlen=50)
+        self.collisions = deque(state.get("collisions", []), maxlen=50)
+        self.timeouts = deque(state.get("timeouts", []), maxlen=50)
+        self.route_completions = deque(state.get("route_completions", []), maxlen=50)
         self.return_stats.load_state_dict(state["return_stats"])
         self.value_stats.load_state_dict(state["value_stats"])
         self.global_step = state["global_step"]

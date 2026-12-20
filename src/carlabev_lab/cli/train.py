@@ -7,16 +7,17 @@ import yaml
 
 from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401  (registers ppo)
 from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
-from carlabev_lab.cli.session import evaluate_to_file, pick_device
+from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.core.algorithm import TrainContext
 from carlabev_lab.envs.factory import build_vector_env
 from carlabev_lab.envs.protocols import build_protocol
+from carlabev_lab.metrics.aggregate import summarize_eval_records
 from carlabev_lab.tracking.provenance import write_provenance
 from carlabev_lab.tracking.run import RunDirectory
 from carlabev_lab.tracking.seeding import seed_everything, validate_seed
-from carlabev_lab.tracking.sinks import CsvTable, JsonLines, TensorBoard
+from carlabev_lab.tracking.sinks import JsonLines, JsonLinesTable, TensorBoard
 from carlabev_lab.training.callbacks import Checkpoint, Evaluation, Logging
 from carlabev_lab.training.runner import train
 
@@ -90,39 +91,50 @@ def main(argv: list[str]) -> None:
     with closing(envs):
         context = TrainContext(rng, device, envs=envs, protocol=protocol)
         algorithm = algorithm_class(params, context)
-        episodes = CsvTable(run.episodes / "train.csv")
+        episodes = JsonLinesTable(run.episodes / "train.jsonl")
+        metrics_sink = JsonLines(run.root / "metrics.jsonl")
         if args.resume:
             state = torch.load(
                 run.checkpoints / "last.pt", map_location=device, weights_only=False
             )
             algorithm.restore(state)
             episodes.truncate(algorithm.global_step)
+            metrics_sink.truncate(algorithm.global_step)
             write_provenance(
                 run.root / f"provenance_resume_{algorithm.global_step}.json",
                 Path.cwd(),
             )
 
-        periodic = args.eval_episodes or spec.eval.episodes
-        final = args.final_eval_episodes or periodic
+        periodic = default_eval_count(spec, args.eval_episodes)
+        final = (
+            args.final_eval_episodes
+            if args.final_eval_episodes is not None
+            else periodic
+        )
+
+        sinks = [
+            metrics_sink,
+            TensorBoard(run.root / "tensorboard"),
+        ]
 
         def periodic_evaluation(learner):
             name = "eval" if learner.finished else f"eval_{learner.global_step}"
-            evaluate_to_file(
+            records = evaluate_to_file(
                 learner.policy(),
                 spec,
-                run.episodes / f"{name}.csv",
+                run.episodes / f"{name}.parquet",
                 episodes=final if learner.finished else periodic,
                 num_envs=args.eval_envs,
                 seed=args.seed,
                 step=learner.global_step,
                 run_id=f"{spec.study_id}/{spec.experiment}/seed_{args.seed}",
             )
+            summary = summarize_eval_records(records)
+            if summary:
+                for sink in sinks:
+                    sink.log(summary, learner.global_step)
 
         start = algorithm.global_step
-        sinks = [
-            JsonLines(run.root / "metrics.jsonl"),
-            TensorBoard(run.root / "tensorboard"),
-        ]
         train(
             algorithm,
             [

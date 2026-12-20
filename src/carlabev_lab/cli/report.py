@@ -3,16 +3,21 @@ from pathlib import Path
 
 import pandas as pd
 
+from carlabev_lab.evaluation.storage import read_episodes
 from carlabev_lab.metrics.aggregate import probability_of_improvement, summarise
 
 
 def load_episodes(runs: Path, name: str) -> pd.DataFrame:
+    seen: dict[Path, Path] = {}
+    for ext in ("parquet", "csv"):
+        for path in sorted(runs.glob(f"*/*/seed_*/episodes/{name}.{ext}")):
+            seen.setdefault(path.parent, path)
     frames = [
-        pd.read_csv(path).assign(group="/".join(path.parts[-5:-3]))
-        for path in sorted(runs.glob(f"*/*/seed_*/episodes/{name}.csv"))
+        read_episodes(path).assign(group="/".join(path.parts[-5:-3]))
+        for _, path in sorted(seen.items())
     ]
     if not frames:
-        raise SystemExit(f"No {name}.csv under {runs}")
+        raise SystemExit(f"No {name}.parquet or {name}.csv under {runs}")
     return pd.concat(frames, ignore_index=True)
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import yaml
 
 from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
-from carlabev_lab.cli.session import evaluate_to_file, pick_device
+from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.policies.actor import load_policy
@@ -25,6 +25,12 @@ def parse(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
     parser.add_argument("--name", default="eval", help="output file name")
+    parser.add_argument(
+        "--format",
+        choices=("parquet", "csv"),
+        default="parquet",
+        help="output episode format",
+    )
     return parser.parse_args(argv)
 
 
@@ -47,8 +53,8 @@ def main(argv: list[str]) -> None:
     evaluate_to_file(
         policy,
         spec,
-        args.run / "episodes" / f"{args.name}.csv",
-        episodes=args.episodes or spec.eval.episodes,
+        args.run / "episodes" / f"{args.name}.{args.format}",
+        episodes=default_eval_count(spec, args.episodes),
         num_envs=args.num_envs,
         seed=saved["seed"],
         step=step,

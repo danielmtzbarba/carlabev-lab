@@ -1,12 +1,34 @@
 """Per run means, then statistics across seeds (rliable)."""
 
+from collections.abc import Sequence
+
 import numpy as np
 import pandas as pd
 from rliable import library, metrics
 
+from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.metrics.driving_score import driving_score
 
 RATES = ("success", "collision", "timeout", "route_completion", "driving_score")
+
+
+def summarize_eval_records(records: Sequence[EpisodeRecord]) -> dict[str, float]:
+    """Flat scalar summary of one evaluation batch for logging sinks."""
+    if not records:
+        return {}
+    n = len(records)
+    return {
+        "eval/success": sum(r.termination == "success" for r in records) / n,
+        "eval/collision": sum(r.termination == "collision" for r in records) / n,
+        "eval/timeout": sum(r.termination == "max_actions" for r in records) / n,
+        "eval/route_completion": sum(r.route_completion for r in records) / n,
+        "eval/driving_score": sum(
+            driving_score(r.route_completion, r.infractions) for r in records
+        )
+        / n,
+        "eval/return": sum(r.episode_return for r in records) / n,
+        "eval/length": sum(r.length for r in records) / n,
+    }
 
 
 def episode_scores(episodes: pd.DataFrame) -> pd.DataFrame:

@@ -34,7 +34,12 @@ if [[ -f "runs/${STUDY}/${experiment}/seed_${seed}/checkpoints/last.pt" ]]; then
     resume=(--resume)
 fi
 
+extra=()
+if [[ -n "${FINAL_EVAL_EPISODES:-}" ]]; then
+    extra+=(--final-eval-episodes "${FINAL_EVAL_EPISODES}")
+fi
+
 srun uv run --locked drl train "${STUDY}" "${experiment}" --seed "${seed}" \
     --num-envs "${SLURM_CPUS_PER_TASK}" \
-    --final-eval-episodes "${FINAL_EVAL_EPISODES:-1000}" \
+    "${extra[@]}" \
     "${resume[@]}"

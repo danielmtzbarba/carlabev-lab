@@ -4,6 +4,8 @@ import pandas as pd
 import pytest
 
 from carlabev_lab.cli import evaluate, report, train
+from carlabev_lab.evaluation.storage import read_episodes
+from carlabev_lab.tracking.sinks import JsonLines, JsonLinesTable
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,7 +26,15 @@ def test_train_resume_eval_and_report(monkeypatch, tmp_path):
     ]
     train.main(experiment + size + short + runs)
     run = tmp_path / "runs" / "navigation_difficulty" / "exp_3-test" / "seed_0"
-    assert len(pd.read_csv(run / "episodes" / "eval.csv")) == 2
+    eval_path = run / "episodes" / "eval.parquet"
+    assert eval_path.is_file()
+    assert len(read_episodes(eval_path)) == 2
+    assert (run / "episodes" / "train.jsonl").is_file()
+    metrics_rows = JsonLines(run / "metrics.jsonl").rows()
+    assert any("diagnostics/clipfrac" in r and "speed/collect_s" in r for r in metrics_rows)
+    assert any("eval/success" in r and "eval/driving_score" in r for r in metrics_rows)
+    train_rows = JsonLinesTable(run / "episodes" / "train.jsonl").rows()
+    assert train_rows and "terminated" in train_rows[0] and "truncated" in train_rows[0]
 
     train.main(experiment + size + runs + ["--resume"])
     evaluate.main(
@@ -32,6 +42,7 @@ def test_train_resume_eval_and_report(monkeypatch, tmp_path):
         + ["--name", "cross", "--suite", "navigation_difficulty/exp_3"]
         + runs
     )
+    assert (run / "episodes" / "cross.parquet").is_file()
     report.aggregate(["--reps", "100"])
     summary = pd.read_csv(tmp_path / "results" / "summary.csv")
     assert set(summary.group) == {"navigation_difficulty/exp_3-test"}
