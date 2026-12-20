@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 import torch
 from rich import box
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
@@ -38,6 +38,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 from rich.table import Table
+from rich.text import Text
 
 from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401
 from carlabev_lab.cli import scene as scene_cli
@@ -359,10 +360,18 @@ def _library_run_spec(
     )
 
 
-def _make_progress(console: Console) -> Progress:
-    return Progress(
+class _SpacedProgress(Progress):
+    """Render one blank spacer line above live progress bars without splitting logs."""
+
+    def get_renderable(self):
+        return Group(Text(""), super().get_renderable())
+
+
+def _make_progress(console: Console, *, indent: str = "  ") -> Progress:
+    return _SpacedProgress(
+        TextColumn(indent, table_column=None),
         SpinnerColumn(),
-        TextColumn("  [bold cyan]{task.description}"),
+        TextColumn("[bold cyan]{task.description}"),
         BarColumn(),
         TaskProgressColumn(),
         MofNCompleteColumn(),
@@ -1382,18 +1391,7 @@ def _check_algo(
             console.print(
                 f"  [bold cyan]▸ PPO driving PoC[/bold cyan] [dim](reward={mode})[/dim]"
             )
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("    [bold cyan]{task.description}"),
-                BarColumn(),
-                TaskProgressColumn(),
-                MofNCompleteColumn(),
-                TextColumn("[dim]{task.fields[stats]}"),
-                TimeElapsedColumn(),
-                TimeRemainingColumn(),
-                console=console,
-                transient=True,
-            ) as progress:
+            with _make_progress(console, indent="    ") as progress:
                 task_id = progress.add_task(
                     f"train ({mode})", total=steps, stats="starting..."
                 )
