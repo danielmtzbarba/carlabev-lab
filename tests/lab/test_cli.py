@@ -46,3 +46,41 @@ def test_train_resume_eval_and_report(monkeypatch, tmp_path):
     report.aggregate(["--reps", "100"])
     summary = pd.read_csv(tmp_path / "results" / "summary.csv")
     assert set(summary.group) == {"navigation_difficulty/exp_3-test"}
+
+
+def test_eval_library_override_updates_db_and_manifest(tmp_path):
+    from carlabev_lab.config.spec import (
+        AlgorithmSpec,
+        EnvSpec,
+        EvalSpec,
+        ProtocolRef,
+        RunSpec,
+        SceneLibrarySpec,
+    )
+
+    spec = RunSpec(
+        study_id="s",
+        experiment="e",
+        env=EnvSpec(
+            action_profile_id="discrete9_v1",
+            scene_library=SceneLibrarySpec(
+                enabled=True, path="/tmp/gone/old.db", read_only=True, require_hit=True
+            ),
+        ),
+        algorithm=AlgorithmSpec(name="ppo"),
+        train=ProtocolRef(name="library", params={"manifest": "/tmp/gone/old.manifest.json", "split": "train"}),
+        eval=EvalSpec(
+            protocols=[
+                ProtocolRef(
+                    name="library",
+                    params={"manifest": "/tmp/gone/old.manifest.json", "split": "eval"},
+                )
+            ]
+        ),
+    )
+    new_db = tmp_path / "validation_nav.db"
+    updated = evaluate._apply_library_override(spec, new_db)
+    assert updated.env.scene_library.path == str(new_db.resolve())
+    assert updated.eval.protocols[0].params["manifest"] == str(
+        tmp_path.resolve() / "validation_nav.manifest.json"
+    )

@@ -1,5 +1,6 @@
 """Pieces shared by the commands that run an agent."""
 
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -40,17 +41,24 @@ def evaluate_to_file(
     step: int,
     run_id: str,
     quiet: bool = False,
+    on_record: Callable[[EpisodeRecord, int, int], None] | None = None,
 ) -> list[EpisodeRecord]:
     """Envs are built per evaluation and closed after it, to keep memory low."""
     schedule = episode_list(spec.eval.protocols, count=episodes)
-    num_envs = min(num_envs, len(schedule))
+    total = len(schedule)
+    num_envs = min(num_envs, total)
     envs = build_vector_env(spec.env, num_envs=num_envs, seed=seed, evaluation=True)
+    records: list[EpisodeRecord] = []
     with closing(envs):
-        records = list(
+        for idx, record in enumerate(
             evaluate(
                 policy, envs, schedule, run_id=run_id, seed=seed, checkpoint_step=step
-            )
-        )
+            ),
+            start=1,
+        ):
+            records.append(record)
+            if on_record is not None:
+                on_record(record, idx, total)
         count = write_episodes(path, records)
     if not quiet:
         print(f"{count} episodes -> {path}")
