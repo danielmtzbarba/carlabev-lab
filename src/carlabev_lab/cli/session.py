@@ -39,6 +39,7 @@ def evaluate_to_file(
     seed: int,
     step: int,
     run_id: str,
+    quiet: bool = False,
 ) -> list[EpisodeRecord]:
     """Envs are built per evaluation and closed after it, to keep memory low."""
     schedule = episode_list(spec.eval.protocols, count=episodes)
@@ -51,5 +52,6 @@ def evaluate_to_file(
             )
         )
         count = write_episodes(path, records)
-    print(f"{count} episodes -> {path}")
+    if not quiet:
+        print(f"{count} episodes -> {path}")
     return records

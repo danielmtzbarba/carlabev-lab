@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import multiprocessing
 import os
@@ -10,8 +11,9 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +23,21 @@ import gymnasium as gym
 import numpy as np
 import pandas as pd
 import torch
+from rich import box
+from rich.console import Console
+from rich.markup import escape
+from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
+from rich.table import Table
 
 from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401
 from carlabev_lab.cli import scene as scene_cli
@@ -58,8 +75,110 @@ from carlabev_lab.training.callbacks import Checkpoint, Evaluation, Logging
 from carlabev_lab.training.runner import train
 
 ALL_CHECKS = ("env", "cache", "vector", "resume", "eval", "algo")
+CHECK_TITLES = {
+    "env": "Simulator benchmark & replay determinism",
+    "cache": "Scene library build, shard merge, freeze & strict cache",
+    "vector": "Sync vs. async (spawn) equivalence & throughput",
+    "resume": "Deterministic kill-and-resume & log truncation",
+    "eval": "Fixed-list invariance, Parquet export & rliable",
+    "algo": "PPO synthetic math & driving PoC (clip vs. normalize)",
+}
 DEFAULT_SUITE = Path("configs/suites/navigation_v1.yaml")
 Status = Literal["PASS", "WARN", "FAIL"]
+
+
+def _fmt_duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    mins, secs = divmod(int(round(seconds)), 60)
+    hours, mins = divmod(mins, 60)
+    if hours:
+        return f"{hours}h {mins:02d}m {secs:02d}s"
+    return f"{mins}m {secs:02d}s"
+
+
+def _status_badge(status: Status) -> str:
+    styles = {
+        "PASS": "[bold green]PASS[/bold green]",
+        "WARN": "[bold yellow]WARN[/bold yellow]",
+        "FAIL": "[bold red]FAIL[/bold red]",
+    }
+    return styles[status]
+
+
+def _render_vector_table(console: Console, details: dict[str, Any]) -> None:
+    table = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan")
+    table.add_column("Mode")
+    table.add_column("Envs", justify="right")
+    table.add_column("Steps/s", justify="right")
+    table.add_column("Resets", justify="right")
+    table.add_column("Cache Hits", justify="right")
+    table.add_column("Terminations")
+    for row in details.get("benchmarks", []):
+        terms = ", ".join(f"{k}:{v}" for k, v in sorted(row["terminations"].items()))
+        table.add_row(
+            row["vector"],
+            str(row["num_envs"]),
+            f"{row['steps_per_second']:,.1f}",
+            str(row["resets"]),
+            f"{row['cache_hit_rate'] * 100:.0f}%",
+            terms or "-",
+        )
+    uncached = details.get("uncached")
+    if uncached:
+        table.add_row(
+            "[dim]uncached[/dim]",
+            str(uncached["num_envs"]),
+            f"[dim]{uncached['steps_per_second']:,.1f}[/dim]",
+            "-",
+            "[dim]0%[/dim]",
+            "[dim]reference[/dim]",
+        )
+    console.print(table)
+
+
+def _render_algo_table(console: Console, details: dict[str, Any]) -> None:
+    math_res = details.get("math", {})
+    if math_res:
+        parts = [
+            f"[bold]{m}[/bold]: ret={d['final_return']:.2f} "
+            f"succ={d['success_rate'] * 100:.0f}% ev={d['explained_variance']}"
+            for m, d in math_res.items()
+        ]
+        console.print("  [dim]algo-math:[/dim] " + "  |  ".join(parts))
+
+    drive = details.get("drive", {})
+    if not drive:
+        return
+    table = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan")
+    table.add_column("Reward Mode")
+    table.add_column("Success (0 -> end)", justify="right")
+    table.add_column("Route Comp", justify="right")
+    table.add_column("Driving Score", justify="right")
+    table.add_column("Tail EV", justify="right")
+    table.add_column("Epochs", justify="right")
+    table.add_column("Entropy", justify="right")
+    table.add_column("Steps/s", justify="right")
+    table.add_column("Time", justify="right")
+    for mode, d in drive.items():
+        s0 = d.get("step0_eval", {})
+        sf = d.get("final_eval", {})
+        ev = d.get("tail_explained_variance")
+        ent = d.get("final_entropy")
+        table.add_row(
+            f"[bold]{mode}[/bold]",
+            f"{s0.get('eval/success', 0):.2f} -> {sf.get('eval/success', 0):.2f}",
+            f"{s0.get('eval/route_completion', 0):.2f} -> {sf.get('eval/route_completion', 0):.2f}",
+            f"{sf.get('eval/driving_score', 0):.3f}",
+            f"{ev:.3f}" if ev is not None else "-",
+            f"{d.get('mean_epochs_run', 0):.2f}",
+            f"{ent:.3f}" if ent is not None else "-",
+            f"{d.get('mean_sps', 0):,.1f}",
+            _fmt_duration(d.get("elapsed_s", 0.0)),
+        )
+    console.print(table)
+    for w in details.get("warnings", []):
+        console.print(f"  [yellow]warning:[/yellow] {w}")
 
 
 @dataclass
@@ -276,20 +395,21 @@ def _check_env(out_dir: Path, profile: str) -> CheckResult:
 
 def _build_one_shard(args: tuple[str, int, int, int, str]) -> str:
     suite, scenes_per_profile, shards, idx, shard_db = args
-    scene_cli.build(
-        [
-            "--suite",
-            suite,
-            "--episodes-per-profile",
-            str(scenes_per_profile),
-            "--shards",
-            str(shards),
-            "--shard-index",
-            str(idx),
-            "--out",
-            shard_db,
-        ]
-    )
+    with redirect_stdout(io.StringIO()):
+        scene_cli.build(
+            [
+                "--suite",
+                suite,
+                "--episodes-per-profile",
+                str(scenes_per_profile),
+                "--shards",
+                str(shards),
+                "--shard-index",
+                str(idx),
+                "--out",
+                shard_db,
+            ]
+        )
     return shard_db
 
 
@@ -312,18 +432,19 @@ def _build_or_reuse_library(
         db_path = lib_dir / "validation_nav.db"
         manifest_path = default_manifest_path(db_path)
         if shards <= 1:
-            scene_cli.build(
-                [
-                    "--suite",
-                    suite,
-                    "--episodes-per-profile",
-                    str(scenes_per_profile),
-                    "--shards",
-                    "1",
-                    "--out",
-                    str(db_path),
-                ]
-            )
+            with redirect_stdout(io.StringIO()):
+                scene_cli.build(
+                    [
+                        "--suite",
+                        suite,
+                        "--episodes-per-profile",
+                        str(scenes_per_profile),
+                        "--shards",
+                        "1",
+                        "--out",
+                        str(db_path),
+                    ]
+                )
         else:
             # Build shards in parallel, then explicitly run `drl scene merge`.
             jobs = [
@@ -339,9 +460,10 @@ def _build_or_reuse_library(
             ctx = multiprocessing.get_context("spawn")
             with ProcessPoolExecutor(max_workers=shards, mp_context=ctx) as pool:
                 shard_dbs = [Path(p) for p in pool.map(_build_one_shard, jobs)]
-            scene_cli.merge(
-                ["--out", str(db_path), "--inputs", *[str(p) for p in shard_dbs]]
-            )
+            with redirect_stdout(io.StringIO()):
+                scene_cli.merge(
+                    ["--out", str(db_path), "--inputs", *[str(p) for p in shard_dbs]]
+                )
 
     report = verify_library(db_path, manifest_path, content_check=True)
     if not report.ok:
@@ -601,6 +723,17 @@ def _check_vector(
     )
 
 
+class _ProgressCallback:
+    def __init__(self, on_step_fn: Callable[[int, dict[str, float]], None]):
+        self.on_step_fn = on_step_fn
+
+    def on_step(self, algorithm, metrics) -> None:
+        self.on_step_fn(algorithm.global_step, dict(metrics))
+
+    def on_end(self, algorithm) -> None:
+        pass
+
+
 def _run_training_session(
     spec: RunSpec,
     *,
@@ -616,6 +749,8 @@ def _run_training_session(
     resume: bool = False,
     stop_after_iterations: int | None = None,
     eval_at_step_zero: bool = False,
+    on_step_progress: Callable[[int, dict[str, float]], None] | None = None,
+    on_eval_summary: Callable[[int, dict[str, float]], None] | None = None,
 ) -> RunDirectory:
     run = RunDirectory.for_run(runs_dir, spec, seed)
     rng = seed_everything(seed, deterministic=deterministic)
@@ -661,20 +796,25 @@ def _run_training_session(
                 seed=seed,
                 step=learner.global_step,
                 run_id=f"{spec.study_id}/{spec.experiment}/seed_{seed}",
+                quiet=True,
             )
             summary = summarize_eval_records(records)
             if summary:
                 for sink in sinks:
                     sink.log(summary, learner.global_step)
+                if on_eval_summary is not None:
+                    on_eval_summary(learner.global_step, summary)
 
         if eval_at_step_zero and not resume:
             run_eval(algorithm, name="eval_0")
 
         if stop_after_iterations is not None:
-            callbacks = [
-                Logging(sinks, episodes),
+            callbacks: list[Any] = [
+                Logging(sinks, episodes, printer=None),
                 Checkpoint(run.checkpoints, checkpoint_every, algorithm.global_step),
             ]
+            if on_step_progress is not None:
+                callbacks.append(_ProgressCallback(on_step_progress))
             for _ in range(stop_after_iterations):
                 if algorithm.finished:
                     break
@@ -685,23 +825,23 @@ def _run_training_session(
                 sink.close()
         else:
             start = algorithm.global_step
-            train(
-                algorithm,
-                [
-                    Logging(sinks, episodes),
-                    Evaluation(
-                        lambda learner: run_eval(
-                            learner,
-                            name="eval"
-                            if learner.finished
-                            else f"eval_{learner.global_step}",
-                        ),
-                        eval_every,
-                        start,
+            callbacks = [
+                Logging(sinks, episodes, printer=None),
+                Evaluation(
+                    lambda learner: run_eval(
+                        learner,
+                        name="eval"
+                        if learner.finished
+                        else f"eval_{learner.global_step}",
                     ),
-                    Checkpoint(run.checkpoints, checkpoint_every, start),
-                ],
-            )
+                    eval_every,
+                    start,
+                ),
+                Checkpoint(run.checkpoints, checkpoint_every, start),
+            ]
+            if on_step_progress is not None:
+                callbacks.append(_ProgressCallback(on_step_progress))
+            train(algorithm, callbacks)
     return run
 
 
@@ -914,6 +1054,7 @@ def _check_eval(
             seed=seed,
             step=step,
             run_id=f"validate/{label}",
+            quiet=True,
         )
         frames[label] = read_episodes(path)
 
@@ -980,6 +1121,7 @@ def _check_algo(
     device: str,
     seed: int,
     studies_dir: Path,
+    console: Console,
 ) -> CheckResult:
     started = time.perf_counter()
     math_results: dict[str, dict[str, Any]] = {}
@@ -1055,19 +1197,58 @@ def _check_algo(
                 },
             )
             ckpt_every = max(steps // 4, 50_000)
-            run = _run_training_session(
-                spec,
-                runs_dir=runs_dir,
-                seed=seed,
-                num_envs=num_envs,
-                eval_envs=eval_envs,
-                device=device,
-                deterministic=False,
-                checkpoint_every=ckpt_every,
-                eval_every=eval_every,
-                eval_episodes=None,
-                eval_at_step_zero=True,
-            )
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[bold cyan]{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                MofNCompleteColumn(),
+                TextColumn("[dim]{task.fields[stats]}"),
+                TimeElapsedColumn(),
+                TimeRemainingColumn(),
+                console=console,
+                transient=True,
+            ) as progress:
+                task_id = progress.add_task(
+                    f"PPO ({mode})", total=steps, stats="starting..."
+                )
+
+                def _on_step(step_now: int, m: dict[str, float]) -> None:
+                    ret = m.get("episode/return", float("nan"))
+                    succ = m.get("episode/success_rate", float("nan"))
+                    ev = m.get("diagnostics/explained_variance", float("nan"))
+                    sps = m.get("speed/steps_per_second", 0.0)
+                    progress.update(
+                        task_id,
+                        completed=min(step_now, steps),
+                        stats=f"ret={ret:+.1f} succ={succ:.2f} ev={ev:+.2f} {sps:.0f} sps",
+                    )
+
+                def _on_eval(step_now: int, s: dict[str, float]) -> None:
+                    progress.console.print(
+                        f"  [dim]eval ({mode}) @ {step_now:>9,}:[/dim] "
+                        f"succ=[bold]{s['eval/success']:.2f}[/bold] "
+                        f"coll={s['eval/collision']:.2f} "
+                        f"rc={s['eval/route_completion']:.2f} "
+                        f"ds={s['eval/driving_score']:.3f} "
+                        f"ret={s['eval/return']:+.1f}"
+                    )
+
+                run = _run_training_session(
+                    spec,
+                    runs_dir=runs_dir,
+                    seed=seed,
+                    num_envs=num_envs,
+                    eval_envs=eval_envs,
+                    device=device,
+                    deterministic=False,
+                    checkpoint_every=ckpt_every,
+                    eval_every=eval_every,
+                    eval_episodes=None,
+                    eval_at_step_zero=True,
+                    on_step_progress=_on_step,
+                    on_eval_summary=_on_eval,
+                )
             elapsed_run = time.perf_counter() - t_run
             rows = JsonLines(run.root / "metrics.jsonl").rows()
             train_rows = [r for r in rows if "loss/policy" in r]
@@ -1235,24 +1416,66 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _print_summary(results: list[CheckResult], report_path: Path) -> None:
-    print("\n=== Validation Summary ===")
+def _print_summary(
+    console: Console, results: list[CheckResult], overall: Status, report_path: Path
+) -> None:
+    table = Table(
+        title="Validation Summary",
+        box=box.ROUNDED,
+        header_style="bold white",
+        expand=False,
+    )
+    table.add_column("Check", style="bold")
+    table.add_column("Status", justify="center")
+    table.add_column("Time", justify="right", style="dim")
+    table.add_column("Summary")
     for res in results:
-        print(
-            f"  [{res.status:<4}] {res.name:<8} ({res.elapsed_s:6.1f}s)  {res.summary}"
+        table.add_row(
+            res.name,
+            _status_badge(res.status),
+            _fmt_duration(res.elapsed_s),
+            escape(res.summary),
         )
-    print(f"Report written -> {report_path}")
+    console.print()
+    console.print(table)
+    total_s = sum(r.elapsed_s for r in results)
+    console.print(
+        f"Overall: {_status_badge(overall)}  "
+        f"[dim](total {_fmt_duration(total_s)} | report: {report_path})[/dim]"
+    )
 
 
 def main(argv: list[str]) -> None:
     args = parse(argv)
     validate_seed(args.seed, "train")
-    selected = list(ALL_CHECKS) if "all" in args.checks else list(dict.fromkeys(args.checks))
+    selected = (
+        list(ALL_CHECKS) if "all" in args.checks else list(dict.fromkeys(args.checks))
+    )
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     out_dir = (args.out or Path("runs/validate") / stamp).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     device = pick_device(args.device)
     profiles = None if args.profiles == ["all"] else list(args.profiles)
+    console = Console()
+
+    gpu_label = (
+        torch.cuda.get_device_name(0)
+        if device == "cuda" and torch.cuda.is_available()
+        else device
+    )
+    console.print(
+        Panel.fit(
+            f"[bold]Checks:[/bold] {', '.join(selected)}\n"
+            f"[bold]Device:[/bold] {gpu_label}  |  "
+            f"[bold]Envs:[/bold] {args.num_envs} (eval {args.eval_envs})\n"
+            f"[bold]Algo PoC:[/bold] {args.steps:,} steps  |  "
+            f"rewards={', '.join(args.reward_modes)}  |  "
+            f"profiles={', '.join(args.profiles)}\n"
+            f"[bold]Output:[/bold] {out_dir}",
+            title="[bold cyan]CarlaBEV Validation Suite[/bold cyan]",
+            border_style="cyan",
+        )
+    )
 
     results: list[CheckResult] = []
     db_path: Path | None = None
@@ -1278,53 +1501,74 @@ def main(argv: list[str]) -> None:
             raise RuntimeError(f"Failed to prepare validation library: {res.summary}")
         return db_path, manifest_path
 
-    for check in selected:
-        print(f"\n--- Running check: {check} ---")
+    total_checks = len(selected)
+    for idx, check in enumerate(selected, start=1):
+        title = CHECK_TITLES.get(check, check)
+        console.rule(
+            f"[bold cyan][{idx}/{total_checks}] {check}[/bold cyan] — {title}",
+            align="left",
+        )
+        before_len = len(results)
         try:
             if check == "env":
-                results.append(_check_env(out_dir, args.env_profile))
+                with console.status(
+                    f"Running CarlaBEV benchmark ({args.env_profile}) & replay..."
+                ):
+                    results.append(_check_env(out_dir, args.env_profile))
             elif check == "cache":
-                ensure_library()
+                with console.status(
+                    f"Building {args.shards} shards, merging, verifying & freezing..."
+                ):
+                    ensure_library()
             elif check == "vector":
                 db, mf = ensure_library()
-                results.append(
-                    _check_vector(
-                        db,
-                        mf,
-                        num_envs=args.num_envs,
-                        vector_steps=args.vector_steps,
-                        studies_dir=args.studies,
+                with console.status(
+                    "Checking sync vs. async equivalence & throughput..."
+                ):
+                    results.append(
+                        _check_vector(
+                            db,
+                            mf,
+                            num_envs=args.num_envs,
+                            vector_steps=args.vector_steps,
+                            studies_dir=args.studies,
+                        )
                     )
-                )
             elif check == "resume":
                 db, mf = ensure_library()
-                res, resume_ckpt, resume_spec = _check_resume(
-                    out_dir,
-                    db,
-                    mf,
-                    num_envs=args.num_envs,
-                    eval_envs=args.eval_envs,
-                    resume_steps=args.resume_steps,
-                    device=device,
-                    seed=args.seed,
-                    studies_dir=args.studies,
-                )
-                results.append(res)
-            elif check == "eval":
-                db, mf = ensure_library()
-                results.append(
-                    _check_eval(
+                with console.status(
+                    f"Running deterministic kill-and-resume on {device}..."
+                ):
+                    res, resume_ckpt, resume_spec = _check_resume(
                         out_dir,
                         db,
                         mf,
-                        checkpoint_path=resume_ckpt,
-                        run_spec=resume_spec,
+                        num_envs=args.num_envs,
                         eval_envs=args.eval_envs,
+                        resume_steps=args.resume_steps,
                         device=device,
                         seed=args.seed,
                         studies_dir=args.studies,
                     )
-                )
+                    results.append(res)
+            elif check == "eval":
+                db, mf = ensure_library()
+                with console.status(
+                    "Checking fixed-list eval invariance, Parquet & rliable..."
+                ):
+                    results.append(
+                        _check_eval(
+                            out_dir,
+                            db,
+                            mf,
+                            checkpoint_path=resume_ckpt,
+                            run_spec=resume_spec,
+                            eval_envs=args.eval_envs,
+                            device=device,
+                            seed=args.seed,
+                            studies_dir=args.studies,
+                        )
+                    )
             elif check == "algo":
                 db, mf = ensure_library()
                 results.append(
@@ -1344,6 +1588,7 @@ def main(argv: list[str]) -> None:
                         device=device,
                         seed=args.seed,
                         studies_dir=args.studies,
+                        console=console,
                     )
                 )
         except Exception as exc:
@@ -1357,14 +1602,28 @@ def main(argv: list[str]) -> None:
                 )
             )
 
+        if len(results) > before_len:
+            res = results[-1]
+            console.print(
+                f"  {_status_badge(res.status)} [dim]({_fmt_duration(res.elapsed_s)})[/dim]  {escape(res.summary)}"
+            )
+            if res.name == "vector" and res.details.get("benchmarks"):
+                _render_vector_table(console, res.details)
+            elif res.name == "algo":
+                _render_algo_table(console, res.details)
+
+    overall: Status = (
+        "FAIL"
+        if any(r.status == "FAIL" for r in results)
+        else ("WARN" if any(r.status == "WARN" for r in results) else "PASS")
+    )
     report = {
         "provenance": collect_provenance(Path.cwd()),
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "results": [asdict(r) for r in results],
-        "overall": "FAIL"
-        if any(r.status == "FAIL" for r in results)
-        else ("WARN" if any(r.status == "WARN" for r in results) else "PASS"),
+        "overall": overall,
     }
+
     def _json_default(obj: Any):
         if isinstance(obj, np.generic):
             return obj.item()
@@ -1376,6 +1635,6 @@ def main(argv: list[str]) -> None:
     report_path.write_text(
         json.dumps(report, indent=2, default=_json_default), encoding="utf-8"
     )
-    _print_summary(results, report_path)
-    if report["overall"] == "FAIL":
+    _print_summary(console, results, overall, report_path)
+    if overall == "FAIL":
         raise SystemExit(1)

@@ -22,18 +22,24 @@ class Periodic:
 
 
 class Logging:
-    def __init__(self, sinks, episodes, printer: Callable[[str], None] = print):
+    def __init__(self, sinks, episodes, printer: Callable[[str], None] | None = print):
         self.sinks, self.episodes, self.printer = sinks, episodes, printer
 
     def on_step(self, algorithm: Algorithm, metrics):
         for sink in self.sinks:
             sink.log(metrics, algorithm.global_step)
         self.episodes.append(algorithm.pop_episodes())
-        self.printer(
-            f"step {algorithm.global_step}  "
-            f"return {metrics.get('episode/return', float('nan')):.2f}  "
-            f"{metrics.get('speed/steps_per_second', 0):.0f} steps/s"
-        )
+        if self.printer is not None:
+            ret = metrics.get("episode/return", float("nan"))
+            succ = metrics.get("episode/success_rate", float("nan"))
+            ev = metrics.get("diagnostics/explained_variance", float("nan"))
+            kl = metrics.get("loss/kl", float("nan"))
+            sps = metrics.get("speed/steps_per_second", 0.0)
+            self.printer(
+                f"step {algorithm.global_step:>9,} | "
+                f"ret {ret:>7.2f} | succ {succ:>4.2f} | "
+                f"ev {ev:>5.2f} | kl {kl:>6.4f} | {sps:>6.0f} sps"
+            )
 
     def on_end(self, algorithm: Algorithm):
         for sink in self.sinks:
