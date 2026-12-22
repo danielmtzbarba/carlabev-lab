@@ -2,10 +2,10 @@
 study_id: navigation_difficulty
 base:
   env:
-    action_profile_id: discrete9_v1
+    action_profile_id: discrete30_v1
     reward_profile_id: carl_base_v1
     obs_mode: bev_semantic
-    semantic_mask_ch: 4-class
+    semantic_mask_ch: 7-class
     temporal_fusion_mode: stack
     fov_masked: false
     ego_anchor: [0.5, 0.5]
