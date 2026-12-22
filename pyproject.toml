@@ -22,7 +22,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-    "carlabev==0.9.1",
+    "carlabev",
     "gymnasium",
     "numpy>=2.3.1",
     "pandas>=2.3.1",
@@ -45,6 +45,10 @@ dev = [
     "ruff>=0.9.9",
     "pre-commit>=4.2.0",
 ]
+
+# Development pin until carlabev 1.0.0 is on PyPI.
+[tool.uv.sources]
+carlabev = { git = "https://github.com/danielmtzbarba/carlabev-env.git", rev = "b1e1f2fad0a18da5aad3bc494f5f13a18cc2c8cd" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
