@@ -2,7 +2,7 @@
 study_id: navigation_medium_semantic_classes
 base:
   env:
-    action_profile_id: discrete9_v1
+    action_profile_id: discrete30_v1
     reward_profile_id: carl_base_v1
     obs_mode: bev_semantic
     semantic_mask_ch: binary

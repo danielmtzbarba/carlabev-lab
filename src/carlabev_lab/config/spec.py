@@ -35,7 +35,7 @@ class EnvSpec(Spec):
     size: int = 128
     fps: int = 60
     obs_mode: str = "bev_semantic"
-    semantic_mask_ch: str = "6-class"
+    semantic_mask_ch: str = "7-class"
     obs_size: tuple[int, int] = (96, 96)
     frame_stack: int = 4
     temporal_fusion_mode: str = "stack"
@@ -46,10 +46,10 @@ class EnvSpec(Spec):
     traffic_enabled: bool = True
     physics_dt: float | None = None
     action_repeat: int = 1
-    max_episode_duration_s: float | None = None
+    max_episode_duration_s: float | None = 120.0
     scenes_path: str = "assets/scenes"
     route_direction_metrics: bool = True
-    vector: Literal["sync", "async"] = "sync"
+    vector: Literal["sync", "async"] = "async"
     scene_library: SceneLibrarySpec = Field(default_factory=SceneLibrarySpec)
     wrappers: list[WrapperRef] = Field(default_factory=list)
 

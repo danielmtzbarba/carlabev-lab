@@ -17,7 +17,7 @@ def test_experiments_override_the_base():
     assert specs["exp_1"].env.traffic_enabled is False
     assert specs["exp_2"].env.traffic_enabled
     assert specs["exp_2"].train.params == {"difficulty": "easy"}
-    assert specs["exp_2"].env.action_profile_id == "discrete9_v1"
+    assert specs["exp_2"].env.action_profile_id == "discrete30_v1"
 
 
 @pytest.mark.unit
