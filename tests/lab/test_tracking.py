@@ -48,5 +48,6 @@ def test_run_directory_records_provenance_and_is_never_reused(tmp_path):
     assert manifest["git"]["commit"]
     assert manifest["files"]["uv.lock"]
     assert manifest["packages"]["carlabev"] == "0.9.1"
+    assert len(manifest["carlabev_commit"]) == 40
     with pytest.raises(FileExistsError):
         run.create(spec, 2, repo=ROOT)

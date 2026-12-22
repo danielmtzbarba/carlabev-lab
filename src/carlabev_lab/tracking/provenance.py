@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 
 import torch
@@ -43,6 +43,15 @@ def _version(package: str) -> str | None:
         return None
 
 
+def _source_commit(package: str) -> str | None:
+    """Commit of a package installed from git; None for index or local installs."""
+    try:
+        text = distribution(package).read_text("direct_url.json")
+    except PackageNotFoundError:
+        return None
+    return json.loads(text).get("vcs_info", {}).get("commit_id") if text else None
+
+
 def collect_provenance(repo: Path, *, files: dict[str, Path] | None = None) -> dict:
     """What produced a run. `files` adds content hashes, e.g. of a scene library."""
     status = _git(repo, "status", "--porcelain")
@@ -60,6 +69,7 @@ def collect_provenance(repo: Path, *, files: dict[str, Path] | None = None) -> d
             for name, path in ({"uv.lock": repo / "uv.lock"} | (files or {})).items()
         },
         "packages": {name: _version(name) for name in PACKAGES},
+        "carlabev_commit": _source_commit("carlabev"),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "cpu_count": os.cpu_count(),

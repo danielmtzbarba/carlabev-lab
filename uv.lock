@@ -60,7 +60,7 @@ wheels = [
 [[package]]
 name = "carlabev"
 version = "0.9.1"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/danielmtzbarba/carlabev-env.git?rev=b1e1f2fad0a18da5aad3bc494f5f13a18cc2c8cd#b1e1f2fad0a18da5aad3bc494f5f13a18cc2c8cd" }
 dependencies = [
     { name = "gymnasium" },
     { name = "loguru" },
@@ -77,10 +77,6 @@ dependencies = [
     { name = "rich" },
     { name = "scipy" },
     { name = "tyro" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/81/c6/d9fb55684de7abed24629bbf4f2327fa3270537da523b47eb754c8b3df31/carlabev-0.9.1.tar.gz", hash = "sha256:06979dd3a3995aa2f1009bc3b7a80e96ccd2f50b6004c6b55049feabf0b780b0", size = 980174, upload-time = "2026-12-19T12:15:14.882Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/91/b9/0a794439134dcd02b72a638783ceedfba635633c2b7c02c8a51556ddce43/carlabev-0.9.1-py3-none-any.whl", hash = "sha256:29d90b13e1161f5f1f7eb24b0e6722a09a4c520b87c62123f9bae0e09d0e4176", size = 938665, upload-time = "2026-12-19T12:15:13.389Z" },
 ]
 
 [[package]]
@@ -111,7 +107,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "carlabev", specifier = "==0.9.1" },
+    { name = "carlabev", git = "https://github.com/danielmtzbarba/carlabev-env.git?rev=b1e1f2fad0a18da5aad3bc494f5f13a18cc2c8cd" },
     { name = "gymnasium" },
     { name = "numpy", specifier = ">=2.3.1" },
     { name = "pandas", specifier = ">=2.3.1" },
