@@ -60,7 +60,7 @@ wheels = [
 [[package]]
 name = "carlabev"
 version = "0.9.1"
-source = { git = "https://github.com/danielmtzbarba/carlabev-env.git?rev=b1e1f2fad0a18da5aad3bc494f5f13a18cc2c8cd#b1e1f2fad0a18da5aad3bc494f5f13a18cc2c8cd" }
+source = { git = "https://github.com/danielmtzbarba/carlabev-env.git?rev=4a9d9746dd927dafbf356cedec5cb10c43316cb0#4a9d9746dd927dafbf356cedec5cb10c43316cb0" }
 dependencies = [
     { name = "gymnasium" },
     { name = "loguru" },
@@ -107,7 +107,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "carlabev", git = "https://github.com/danielmtzbarba/carlabev-env.git?rev=b1e1f2fad0a18da5aad3bc494f5f13a18cc2c8cd" },
+    { name = "carlabev", git = "https://github.com/danielmtzbarba/carlabev-env.git?rev=4a9d9746dd927dafbf356cedec5cb10c43316cb0" },
     { name = "gymnasium" },
     { name = "numpy", specifier = ">=2.3.1" },
     { name = "pandas", specifier = ">=2.3.1" },

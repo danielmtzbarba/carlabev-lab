@@ -97,8 +97,6 @@ def _make_run_spec(
         env=EnvSpec(
             action_profile_id="discrete9_v1",
             max_episode_duration_s=1.0,
-            # SceneLibraryMissError cannot cross a worker process boundary.
-            vector="sync",
             scene_library=SceneLibrarySpec(
                 enabled=enabled,
                 path=str(db_path) if enabled else None,
