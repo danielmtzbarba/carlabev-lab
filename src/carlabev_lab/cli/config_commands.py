@@ -6,6 +6,7 @@ import yaml
 from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401  (registers ppo)
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
+from carlabev_lab.envs.actions import final_action_space
 from carlabev_lab.envs.factory import env_config
 from carlabev_lab.envs.protocols import build_protocol
 
@@ -25,7 +26,17 @@ def check(spec: RunSpec) -> None:
     """Fail if the simulator or a protocol would reject the specification."""
     env_config(spec.env)
     algorithm = ALGORITHMS.get(spec.algorithm.name)
-    algorithm.Params.model_validate(spec.algorithm.params)
+    params = algorithm.Params.model_validate(spec.algorithm.params)
+    head = getattr(params, "continuous_head", None)
+    if head is not None:
+        kind, size = final_action_space(spec.env)
+        if head == "beta" and kind != "continuous":
+            raise ValueError("continuous_head=beta needs a continuous action space")
+        if head == "squashed_gaussian" and kind == "continuous" and size != 3:
+            raise ValueError(
+                "continuous_head=squashed_gaussian is for (gas, steer, brake); "
+                f"this action space has {size} dimensions: use continuous_head=beta"
+            )
     for ref in (spec.train, *spec.eval.protocols):
         protocol = build_protocol(ref, seed=0, key=spec.study_id, num_envs=2)
         protocol.reset_args([True, True])

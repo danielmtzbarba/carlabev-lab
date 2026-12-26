@@ -96,3 +96,22 @@ class Continuous2D(gym.ActionWrapper):
         steer, acceleration = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
         gas, brake = max(acceleration, 0.0), max(-acceleration, 0.0)
         return np.asarray([gas, steer, brake], dtype=np.float32)
+
+
+def final_action_space(env_spec) -> tuple[str, int]:
+    """``("discrete", n)`` or ``("continuous", dims)`` after the study's wrappers.
+
+    Lets configuration checks pair policy heads with action spaces without
+    building an environment.
+    """
+    profile = get_action_profile_spec(env_spec.action_profile_id)
+    if profile.action_mode == "discrete":
+        kind, size = "discrete", len(profile.discrete_actions)
+    else:
+        kind, size = "continuous", len(profile.low)
+    for ref in env_spec.wrappers:
+        if ref.target.endswith(":DiscreteSubset"):
+            kind, size = "discrete", len(subset_indices(ref.params["subset"]))
+        elif ref.target.endswith(":Continuous2D"):
+            kind, size = "continuous", 2
+    return kind, size

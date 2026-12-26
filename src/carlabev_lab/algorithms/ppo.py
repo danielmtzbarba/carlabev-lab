@@ -47,6 +47,9 @@ class Params(BaseModel):
     """clip: to [-1, 1]. normalize: divide by the running std of the discounted return."""
     normalize_returns: bool = False
     """Train the critic on standardised returns and map its outputs back for GAE."""
+    continuous_head: Literal["squashed_gaussian", "beta"] = "squashed_gaussian"
+    """Policy head for continuous actions: the (gas, steer, brake) squashed
+    Gaussian, or a Beta distribution on any bounded space (e.g. Continuous2D)."""
 
 
 def decayed(start: float, factor: float, progress: float, mode: Decay) -> float:
@@ -100,6 +103,7 @@ class PPO:
                 self.envs.single_action_space,
                 channels=params.channels,
                 features=params.fc_size,
+                continuous_head=params.continuous_head,
             )
         ).to(self.device)
         self.optimizer = torch.optim.Adam(

@@ -137,3 +137,49 @@ def test_wrappers_drive_the_simulator_through_the_study_hook(
         envs.reset(seed=[0, 1])
         for _ in range(5):
             envs.step(envs.action_space.sample())
+
+
+@pytest.mark.unit
+def test_config_check_pairs_heads_with_the_final_action_space():
+    from carlabev_lab.cli.config_commands import check
+    from carlabev_lab.config.loader import load_studies
+    from carlabev_lab.config.spec import WrapperRef
+    from carlabev_lab.envs.actions import final_action_space
+
+    base = load_studies(ROOT / "configs" / "studies")["navigation_difficulty"]["exp_3"]
+    two_d = WrapperRef(target="carlabev_lab.envs.actions:Continuous2D")
+    sub10 = WrapperRef(
+        target="carlabev_lab.envs.actions:DiscreteSubset",
+        params={"subset": "discrete30_sub10_v1"},
+    )
+
+    def spec(profile, wrappers, head):
+        env = base.env.model_copy(
+            update={"action_profile_id": profile, "wrappers": wrappers}
+        )
+        algorithm = base.algorithm.model_copy(
+            update={"params": {**base.algorithm.params, "continuous_head": head}}
+        )
+        return base.model_copy(update={"env": env, "algorithm": algorithm})
+
+    assert final_action_space(spec("discrete30_v1", [], "x").env) == ("discrete", 30)
+    assert final_action_space(spec("discrete30_v1", [sub10], "x").env) == (
+        "discrete",
+        10,
+    )
+    assert final_action_space(spec("continuous_gsb_v1", [], "x").env) == (
+        "continuous",
+        3,
+    )
+    assert final_action_space(spec("continuous_gsb_v1", [two_d], "x").env) == (
+        "continuous",
+        2,
+    )
+
+    check(spec("continuous_gsb_v1", [two_d], "beta"))
+    check(spec("continuous_gsb_v1", [], "squashed_gaussian"))
+    check(spec("discrete30_v1", [sub10], "squashed_gaussian"))  # the default
+    with pytest.raises(ValueError, match="beta needs a continuous action space"):
+        check(spec("discrete30_v1", [sub10], "beta"))
+    with pytest.raises(ValueError, match="has 2 dimensions: use continuous_head=beta"):
+        check(spec("continuous_gsb_v1", [two_d], "squashed_gaussian"))

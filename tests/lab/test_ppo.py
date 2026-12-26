@@ -152,3 +152,62 @@ def test_ppo_value_scaling_is_consistent_in_update(normalize_returns, monkeypatc
         assert algorithm.value_stats.count == 2
     else:
         assert algorithm.value_stats.count == 0
+
+
+class Bandit:
+    """One-step episodes; reward is highest at action TARGET (2D, in [-1, 1])."""
+
+    TARGET = np.array([0.6, -0.4], np.float32)
+
+    def __init__(self, num_envs=8):
+        import gymnasium as gym
+
+        self.num_envs = num_envs
+        self.single_observation_space = gym.spaces.Box(
+            0.0, 1.0, (4, 64, 64), np.float32
+        )
+        self.single_action_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
+        self.obs = np.full((num_envs, 4, 64, 64), 0.5, np.float32)
+
+    def reset(self, seed=None, options=None):
+        return self.obs, {}
+
+    def step(self, actions):
+        reward = 1.0 - np.abs(np.asarray(actions) - self.TARGET).sum(axis=1)
+        done = np.ones(self.num_envs, dtype=bool)
+        episode = {
+            "return": reward.tolist(),
+            "length": [1] * self.num_envs,
+            "termination": ["success"] * self.num_envs,
+        }
+        info = {"episode_info": episode}
+        return self.obs, reward, done, np.zeros(self.num_envs, bool), info
+
+
+@pytest.mark.unit
+def test_ppo_with_beta_head_moves_towards_the_rewarded_action():
+    torch.manual_seed(0)
+    envs = Bandit()
+    algo = ppo.PPO(
+        ppo.PPO.Params(
+            total_timesteps=8 * 64 * 25,
+            num_steps=64,
+            num_minibatches=2,
+            update_epochs=4,
+            learning_rate=3e-3,
+            channels=[8, 16, 16],
+            fc_size=32,
+            continuous_head="beta",
+            reward="clip",
+            target_kl=None,
+        ),
+        TrainContext(np.random.default_rng(0), "cpu", envs=envs, protocol=Protocol()),
+    )
+    obs = torch.as_tensor(envs.obs[:1])
+    start = algo.model.act(obs, deterministic=True)[1][0].detach().numpy()
+    while not algo.finished:
+        algo.step()
+    end = algo.model.act(obs, deterministic=True)[1][0].detach().numpy()
+
+    distance = np.abs(start - Bandit.TARGET).sum()
+    assert np.abs(end - Bandit.TARGET).sum() < 0.5 * distance
