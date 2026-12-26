@@ -3,11 +3,14 @@ import pandas as pd
 import pytest
 
 from carlabev_lab.metrics.aggregate import (
+    episode_scores,
+    per_run,
     probability_of_improvement,
     summarise,
     summarize_eval_records,
 )
 from carlabev_lab.core.records import EpisodeRecord
+from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1
 from carlabev_lab.metrics.driving_score import (
     PENALTIES_V1,
     driving_score,
@@ -106,9 +109,23 @@ def test_record_is_scored_from_its_own_fields():
     assert PENALTIES_V1.version == "penalties_v1"
 
 
+# Comfort extrema well inside every nuPlan threshold.
+SMOOTH = {
+    "lon_accel_min": -1.0,
+    "lon_accel_max": 1.0,
+    "abs_lat_accel_max": 1.0,
+    "abs_yaw_rate_max": 0.1,
+    "abs_yaw_accel_max": 0.1,
+    "abs_lon_jerk_max": 1.0,
+    "abs_jerk_mag_max": 1.0,
+}
+
+
 def episodes(group, successes):
     return [
         {
+            **{f"comfort/{name}": value for name, value in SMOOTH.items()},
+            "distance_driven_m": 100.0,
             "group": group,
             "seed": seed,
             "suite": "s",
@@ -175,6 +192,7 @@ def test_live_summary_counts_invalid_and_survives_an_all_invalid_batch():
         route_length_m=100.0,
         route_completion=1.0,
         route_progress_m=100.0,
+        comfort=SMOOTH,
     )
     bad = EpisodeRecord(
         **base | {"route_length_m": 0.0, "invalid_reason": "zero_length_route"}
@@ -193,3 +211,139 @@ def test_episodes_without_progress_columns_are_rejected():
     frame = pd.DataFrame(episodes("a", [5])).drop(columns="distance_offroad_m")
     with pytest.raises(ValueError, match="distance_offroad_m"):
         summarise(frame, reps=10)
+
+
+def frame(*rows):
+    """Episodes of one group, seed and task, from partial rows over a clean success."""
+    base = episodes("g", [1])[0] | {"invalid_reason": ""}
+    return pd.DataFrame([base | row for row in rows])
+
+
+@pytest.mark.unit
+def test_success_needs_zero_infractions_and_raw_success_is_kept():
+    scored = episode_scores(
+        frame(
+            {"infraction/collision_vehicle": 0},
+            {"infraction/collision_vehicle": 0, "infraction/red_light": 1},
+            {"infraction/collision_vehicle": 0, "infraction/route_deviation": 1},
+        )
+    )
+    assert scored["success_raw"].tolist() == [1.0, 1.0, 1.0]
+    assert scored["success"].tolist() == [1.0, 0.0, 0.0]
+
+
+@pytest.mark.unit
+def test_termination_rates_cover_every_simulator_cause():
+    causes = ["success", "collision", "max_actions", "off_road", "out_of_bounds"]
+    rows = [{"termination": c, "infraction/collision_vehicle": 0} for c in causes]
+    scored = episode_scores(frame(*rows))
+    for name in ("success_raw", "collision", "timeout", "off_road", "out_of_bounds"):
+        assert scored[name].sum() == 1.0, name
+
+
+@pytest.mark.unit
+def test_collisions_per_km_is_a_ratio_of_sums_per_run():
+    runs = per_run(
+        frame(
+            {"distance_driven_m": 100.0, "infraction/collision_vehicle": 0},
+            {"distance_driven_m": 900.0, "infraction/collision_vehicle": 0},
+            {
+                "distance_driven_m": 1000.0,
+                "infraction/collision_vehicle": 0,
+                "infraction/collision_pedestrian": 1,
+                "infraction/collision_layout": 2,
+            },
+        )
+    ).iloc[0]
+    # 3 collisions over 2 km, not a mean of per-episode rates.
+    assert runs["collisions_per_km"] == pytest.approx(1.5)
+    assert runs["collision_pedestrian_per_km"] == pytest.approx(0.5)
+    assert runs["collision_layout_per_km"] == pytest.approx(1.0)
+    assert runs["collision_vehicle_per_km"] == 0.0
+
+
+@pytest.mark.unit
+def test_per_km_is_undefined_without_distance_and_does_not_break_the_summary():
+    rows = frame({"distance_driven_m": 0.0, "infraction/collision_vehicle": 0})
+    table = summarise(rows, reps=10).set_index("metric")
+    assert np.isnan(table.loc["collisions_per_km", "mean"])
+    assert np.isnan(table.loc["collisions_per_km", "iqm"])
+    assert table.loc["success", "mean"] == 1.0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("extremum", "value", "check", "ok"),
+    [
+        ("lon_accel_min", -4.05, "lon_accel_min", True),  # bounds are inclusive
+        ("lon_accel_min", -4.06, "lon_accel_min", False),
+        ("lon_accel_max", 2.40, "lon_accel_max", True),
+        ("lon_accel_max", 2.41, "lon_accel_max", False),
+        ("abs_lat_accel_max", 4.90, "lat_accel", False),
+        ("abs_yaw_rate_max", 0.96, "yaw_rate", False),
+        ("abs_yaw_accel_max", 1.94, "yaw_accel", False),
+        ("abs_lon_jerk_max", 4.14, "lon_jerk", False),
+        ("abs_jerk_mag_max", 8.37, "jerk_magnitude", True),
+        ("abs_jerk_mag_max", 8.38, "jerk_magnitude", False),
+    ],
+)
+def test_nuplan_comfort_thresholds(extremum, value, check, ok):
+    result = NUPLAN_COMFORT_V1.evaluate(SMOOTH | {extremum: value})
+    assert result[check] is ok
+    assert all(passed for name, passed in result.items() if name != check)
+
+    scored = episode_scores(
+        frame({f"comfort/{extremum}": value, "infraction/collision_vehicle": 0})
+    )
+    assert scored[f"comfort_ok/{check}"].item() == float(ok)
+    assert scored["comfortable"].item() == float(ok)
+
+
+@pytest.mark.unit
+def test_missing_comfort_extremum_is_an_error():
+    with pytest.raises(ValueError, match="abs_jerk_mag_max"):
+        NUPLAN_COMFORT_V1.evaluate(
+            {k: v for k, v in SMOOTH.items() if k != "abs_jerk_mag_max"}
+        )
+    with pytest.raises(ValueError, match="comfort/abs_jerk_mag_max"):
+        episode_scores(frame({}).drop(columns="comfort/abs_jerk_mag_max"))
+
+
+@pytest.mark.unit
+def test_unmapped_infraction_column_is_an_error():
+    with pytest.raises(ValueError, match="Unmapped infractions"):
+        episode_scores(frame({"infraction/blocked": 1}))
+
+
+@pytest.mark.unit
+def test_frame_scores_match_record_scores():
+    cases = [
+        dict(route_progress_m=100.0, distance_offroad_m=0.0, infractions={}),
+        dict(
+            route_progress_m=100.0,
+            distance_offroad_m=20.0,
+            infractions={"red_light": 2},
+        ),
+        dict(
+            route_progress_m=30.0,
+            distance_offroad_m=5.0,
+            infractions={"collision_pedestrian": 1, "collision_layout": 1},
+        ),
+    ]
+    rows = [
+        {
+            "route_progress_m": c["route_progress_m"],
+            "distance_offroad_m": c["distance_offroad_m"],
+            "infraction/collision_vehicle": 0,
+            **{f"infraction/{k}": v for k, v in c["infractions"].items()},
+        }
+        for c in cases
+    ]
+    scored = episode_scores(frame(*rows))
+    for case, ds in zip(cases, scored["driving_score"], strict=True):
+        expected = score(
+            case["infractions"],
+            progress=case["route_progress_m"],
+            offroad=case["distance_offroad_m"],
+        )
+        assert ds == pytest.approx(expected.score)
