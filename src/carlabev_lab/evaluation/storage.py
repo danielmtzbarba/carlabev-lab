@@ -14,6 +14,7 @@ NESTED = {
     "ttc": "ttc/",
     "hazard": "hazard/",
     "seeds": "seeds/",
+    "extra": "extra/",
 }
 
 

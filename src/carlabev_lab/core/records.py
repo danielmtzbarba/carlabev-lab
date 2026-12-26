@@ -43,3 +43,12 @@ class EpisodeRecord:
     # Empty for a valid episode. Invalid episodes are exported but left out of
     # every metric, and counted in reports.
     invalid_reason: str = ""
+    # Reported by the simulator's scene descriptor: the scenario family
+    # ("jaywalk", "lead_brake", "red_light_runner", "rdm") and, for navigation,
+    # the scene or difficulty profile.
+    family: str = ""
+    profile: str = ""
+    # "carlabev" for the lab's own evaluator; external records name their source.
+    source: str = "carlabev"
+    # Flat scalar columns from an external source (e.g. CARLA cross-checks).
+    extra: dict[str, str | int | float | bool | None] = field(default_factory=dict)

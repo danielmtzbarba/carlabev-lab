@@ -34,8 +34,8 @@ def _section(info: dict, key: str, slot: int) -> dict:
     return out
 
 
-def _metrics(summary: dict, slot: int) -> dict:
-    metrics = _section(summary, "metrics", slot)
+def _metrics(info: dict) -> dict:
+    metrics = info.get("metrics") or {}
     version = metrics.get("metrics_schema_version")
     if version is not None:
         version = int(version)
@@ -90,20 +90,41 @@ def _invalid_reason(progress: dict) -> str:
     return ""
 
 
-def _record(item: Episode, summary: dict, slot: int, **identity) -> EpisodeRecord:
-    metrics = _metrics(summary, slot)
+def _variant(requested: str, descriptor: dict, hazard: dict) -> str:
+    """The trigger mode the simulator ran, checked against the one requested."""
+    reported = str(descriptor.get("trigger_mode") or hazard.get("trigger_mode") or "")
+    if requested and reported and requested != reported:
+        raise ValueError(
+            f"Episode requested variant {requested!r} but the simulator ran {reported!r}"
+        )
+    return reported or requested
+
+
+def episode_record(info: dict, *, variant: str = "", **identity) -> EpisodeRecord:
+    """Record of one finished episode from its own (not vectorised) ``episode_info``.
+
+    ``identity`` holds what only the caller knows (run, seed, checkpoint, policy,
+    suite, scenario, split, episode index, terminated/truncated); everything
+    else is copied from the simulator's report. ``variant`` is the one the episode
+    list requested, if any.
+    """
+    metrics = _metrics(info)
     outcome, progress = metrics["outcome"], metrics["progress"]
-    hazard = _hazard(_section(summary, "hazard", slot))
+    descriptor = info.get("scene_descriptor") or {}
+    hazard = _hazard(info.get("hazard") or {})
+    identity.setdefault("scene_key", str(descriptor.get("scene_key", "")))
     return EpisodeRecord(
         **identity,
-        episode=item.index,
-        suite=item.suite,
-        scenario=item.scenario,
-        variant=item.variant or str(hazard.get("trigger_mode", "")),
-        split=item.split,
+        family=str(descriptor.get("scene", "")),
+        profile=str(
+            descriptor.get("scene_profile_id")
+            or descriptor.get("difficulty_preset_id")
+            or ""
+        ),
+        variant=_variant(variant, descriptor, hazard),
         termination=str(outcome["termination"]),
-        episode_return=float(summary["return"][slot]),
-        length=int(summary["length"][slot]),
+        episode_return=float(info["return"]),
+        length=int(info["length"]),
         route_length_m=float(progress["route_length_m"]),
         route_completion=float(progress["route_completion"]),
         route_progress_m=float(progress["route_progress_m"]),
@@ -115,7 +136,7 @@ def _record(item: Episode, summary: dict, slot: int, **identity) -> EpisodeRecor
         comfort={name: float(value) for name, value in metrics["comfort"].items()},
         ttc=_ttc(metrics["ttc"]),
         hazard=hazard,
-        seeds=_seeds(_section(summary, "scene_descriptor", slot)),
+        seeds=_seeds(descriptor),
         invalid_reason=_invalid_reason(progress),
     )
 
@@ -159,15 +180,17 @@ def evaluate(
         done = np.asarray(terminated) | np.asarray(truncated)
         if not done.any():
             continue
-        summary = info["episode_info"]
         for slot in np.flatnonzero(done):
             item = playing[slot]
             if item is None:
                 continue
-            yield _record(
-                item,
-                summary,
-                slot,
+            yield episode_record(
+                _section(info, "episode_info", slot),
+                variant=item.variant,
+                episode=item.index,
+                suite=item.suite,
+                scenario=item.scenario,
+                split=item.split,
                 run_id=run_id,
                 seed=seed,
                 checkpoint_step=checkpoint_step,

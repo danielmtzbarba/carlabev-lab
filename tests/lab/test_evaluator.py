@@ -1,5 +1,6 @@
 """The evaluator copies the simulator's episode metrics (ENV-01 schema v1) into records."""
 
+import json
 from contextlib import closing
 from pathlib import Path
 
@@ -9,7 +10,8 @@ import pytest
 
 from carlabev_lab.envs.slots import SlotOptions
 from carlabev_lab.evaluation.episodes import Episode
-from carlabev_lab.evaluation.evaluator import evaluate
+from carlabev_lab.evaluation.evaluator import _section, evaluate
+from carlabev_lab.evaluation.external import read_external_records
 from carlabev_lab.evaluation.storage import read_episodes, write_episodes
 
 
@@ -57,7 +59,7 @@ def metrics(
     }
 
 
-def script(steps, episode_metrics, hazard=None, scene_key="k"):
+def script(steps, episode_metrics, hazard=None, scene_key="k", descriptor=None):
     summary = {
         "termination": episode_metrics["outcome"]["termination"],
         "return": 1.5,
@@ -68,6 +70,7 @@ def script(steps, episode_metrics, hazard=None, scene_key="k"):
             "scene_seed": 11,
             "route_seed": 12,
             "traffic_seed": 13,
+            **(descriptor or {}),
         },
     }
     if hazard is not None:
@@ -202,6 +205,34 @@ def test_records_copy_simulator_metrics():
 
 
 @pytest.mark.unit
+def test_family_profile_and_variant_come_from_the_simulator():
+    jaywalk = {"scene": "jaywalk", "trigger_mode": "reactive"}
+    navigation = {"scene": "rdm", "difficulty_preset_id": "medium"}
+    library = {"scene": "rdm", "scene_profile_id": "easy"}
+    first, second, third = run(
+        [
+            episode(0, script(2, metrics(), descriptor=jaywalk), variant="reactive"),
+            episode(1, script(2, metrics(), descriptor=navigation)),
+            episode(2, script(2, metrics(), descriptor=library)),
+        ]
+    )
+    assert (first.family, first.profile, first.variant) == ("jaywalk", "", "reactive")
+    assert (second.family, second.profile, second.variant) == ("rdm", "medium", "")
+    assert (third.family, third.profile) == ("rdm", "easy")
+    assert first.source == "carlabev" and first.extra == {}
+
+
+@pytest.mark.unit
+def test_variant_the_simulator_did_not_run_is_an_error():
+    ran = {"scene": "jaywalk", "trigger_mode": "non_reactive"}
+    with pytest.raises(ValueError, match="requested variant 'reactive'"):
+        run(
+            [episode(0, script(2, metrics(), descriptor=ran), variant="reactive")],
+            num_envs=1,
+        )
+
+
+@pytest.mark.unit
 def test_zero_length_route_is_marked_invalid_and_evaluation_continues():
     first, second = run(
         [
@@ -244,6 +275,18 @@ def test_new_fields_round_trip_through_parquet(tmp_path):
     assert frame["ttc/min_ttc_s"].tolist()[1] == 0.4
 
 
+def jsonable(value):
+    if isinstance(value, dict):
+        return {
+            str(k): jsonable(v) for k, v in value.items() if not str(k).startswith("_")
+        }
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [jsonable(v) for v in value]
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
 class Recording(gym.vector.VectorWrapper):
     """Keeps the raw `episode_info` of every slot that finishes."""
 
@@ -254,7 +297,7 @@ class Recording(gym.vector.VectorWrapper):
     def step(self, actions):
         obs, reward, terminated, truncated, info = self.env.step(actions)
         for slot in np.flatnonzero(np.asarray(terminated) | np.asarray(truncated)):
-            self.finished.append((slot, info["episode_info"]))
+            self.finished.append(_section(info, "episode_info", slot))
         return obs, reward, terminated, truncated, info
 
 
@@ -287,10 +330,12 @@ def test_records_equal_what_the_simulator_reports(monkeypatch, tmp_path):
         raw = envs.finished
 
     assert len(records) == len(raw) == 4
-    for record, (slot, summary) in zip(records, raw, strict=True):
+    for record, summary in zip(records, raw, strict=True):
         metrics = summary["metrics"]
-        assert record.termination == metrics["outcome"]["termination"][slot]
-        assert record.duration_s == metrics["outcome"]["duration_s"][slot]
+        assert record.termination == metrics["outcome"]["termination"]
+        assert record.duration_s == metrics["outcome"]["duration_s"]
+        assert record.family == summary["scene_descriptor"]["scene"]
+        assert record.variant == summary["scene_descriptor"]["trigger_mode"]
         for name in (
             "route_length_m",
             "route_progress_m",
@@ -298,10 +343,63 @@ def test_records_equal_what_the_simulator_reports(monkeypatch, tmp_path):
             "distance_driven_m",
             "distance_offroad_m",
         ):
-            assert getattr(record, name) == metrics["progress"][name][slot]
-        for name, values in metrics["comfort"].items():
-            if not name.startswith("_"):
-                assert record.comfort[name] == values[slot]
-        events = metrics["infractions"][slot]
-        assert sum(record.infractions.values()) == len(events)
+            assert getattr(record, name) == metrics["progress"][name]
+        assert record.comfort == metrics["comfort"]
+        assert sum(record.infractions.values()) == len(metrics["infractions"])
     assert PENALTIES_V1.names == set(get_args(InfractionType))
+
+    # The same episodes written as external JSONL (as a CARLA harness would) and
+    # read back give identical records; real simulator output passes the contract.
+    path = tmp_path / "external.jsonl"
+    with path.open("w") as handle:
+        for record, summary in zip(records, raw, strict=True):
+            line = {
+                "source": "carlabev",
+                "run_id": "r",
+                "episode": record.episode,
+                "seed": 0,
+                "checkpoint_step": 0,
+                "policy_id": "idle",
+                "policy_mode": "deterministic",
+                "suite": record.suite,
+                "scenario": record.scenario,
+                "split": record.split,
+                "terminated": record.terminated,
+                "truncated": record.truncated,
+                "scene_key": record.scene_key,
+                "episode_info": summary,
+            }
+            handle.write(json.dumps(jsonable(line)) + "\n")
+    assert read_external_records(path) == records
+
+
+@pytest.mark.unit
+def test_external_record_with_bad_metrics_names_its_line(tmp_path):
+    path = tmp_path / "external.jsonl"
+    good = {
+        "source": "carla",
+        "run_id": "r",
+        "episode": 0,
+        "seed": 0,
+        "checkpoint_step": 0,
+        "policy_id": "p",
+        "policy_mode": "deterministic",
+        "suite": "s",
+        "scenario": "a",
+        "split": "eval",
+        "terminated": True,
+        "truncated": False,
+        "episode_info": {"return": 1.0, "length": 3, "metrics": metrics()},
+        "extra": {"carla_version": "1.0", "collision_sensor_hits": 0},
+    }
+    bad = json.loads(json.dumps(good))
+    del bad["episode_info"]["metrics"]["progress"]
+    path.write_text(json.dumps(good) + "\n\n" + json.dumps(bad) + "\n")
+    with pytest.raises(ValueError, match=r"external.jsonl:3"):
+        read_external_records(path)
+
+    path.write_text(json.dumps(good) + "\n")
+    (record,) = read_external_records(path)
+    assert record.source == "carla"
+    assert record.extra == {"carla_version": "1.0", "collision_sensor_hits": 0}
+    assert record.route_completion == 0.75
