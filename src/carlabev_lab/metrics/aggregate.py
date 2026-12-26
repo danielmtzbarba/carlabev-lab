@@ -21,6 +21,7 @@ metric and counted.
 
 import warnings
 from collections.abc import Sequence
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
@@ -65,10 +66,23 @@ REQUIRED_COLUMNS = (
 )
 
 
+@contextmanager
+def _global_numpy_seed(seed: int):
+    """Seed NumPy's global RNG for the block, then restore the caller's state."""
+    state = np.random.get_state()
+    np.random.seed(seed)
+    try:
+        yield
+    finally:
+        np.random.set_state(state)
+
+
 def _interval_estimates(score_dict, func, *, reps: int, seed: int):
-    # rliable 1.2.0 forwards `random_state` to arch's bootstrap, which emits a
-    # deprecation FutureWarning on newer arch releases.
-    with warnings.catch_warnings():
+    # rliable 1.2.0's StratifiedBootstrap draws its resampling indices from
+    # NumPy's global RNG and ignores `random_state`, so the global RNG is seeded
+    # here to make intervals deterministic. `random_state` is still passed for
+    # the parts that use it; arch warns that it is deprecated.
+    with _global_numpy_seed(seed), warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",
             message=r"random_state is deprecated",

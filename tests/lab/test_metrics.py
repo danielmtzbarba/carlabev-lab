@@ -364,3 +364,17 @@ def test_frame_scores_match_record_scores():
             offroad=case["distance_offroad_m"],
         )
         assert ds == pytest.approx(expected.score)
+
+
+@pytest.mark.unit
+def test_intervals_depend_only_on_the_bootstrap_seed():
+    frame = pd.DataFrame(episodes("a", [2, 5, 6, 7, 9]))
+    first = summarise(frame, reps=500, seed=3)
+    np.random.seed(99)  # other code using the global RNG must not matter
+    pd.testing.assert_frame_equal(first, summarise(frame, reps=500, seed=3))
+
+    np.random.seed(7)
+    expected = np.random.random()
+    np.random.seed(7)
+    summarise(frame, reps=50, seed=3)
+    assert np.random.random() == expected  # the caller's state is restored
