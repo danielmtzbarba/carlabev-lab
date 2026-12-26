@@ -1,7 +1,6 @@
 """Driving Score, CARLA Leaderboard style: route completion times infraction penalties.
 
-Definition (ADR 0014; coefficients for route deviation and sustained off-road
-added 2026-12-26 as ``penalties_v2``):
+Definition:
 
 - Route completion ``RC = max(0, (route_progress_m - distance_offroad_m) / route_length_m)``,
   from the simulator's ``metrics.progress``. Distance driven off the road does not
@@ -18,7 +17,7 @@ a silent 1.0.
 
 Tables:
 
-- ``penalties_v1`` (ADR 0014): pedestrian 0.50, vehicle 0.60, layout 0.65, red
+- ``penalties_v1``: pedestrian 0.50, vehicle 0.60, layout 0.65, red
   light 0.70; ``route_deviation`` and ``offroad_termination`` without a
   coefficient, on the assumption that they end the episode like in CARLA
   Leaderboard 2.0. The simulator does not end the episode on route deviation,

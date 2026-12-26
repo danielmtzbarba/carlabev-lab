@@ -61,7 +61,7 @@ RETIRED_SCORE = re.compile(
 
 @pytest.mark.unit
 def test_the_old_composite_score_is_gone():
-    """LAB-03: the hand-weighted composite score and its Optuna objective are
+    """The retired hand-weighted composite score and its Optuna objective are
     not used again (only a `legacy_` name may refer to them)."""
     repo = ROOT.parents[1]
     suffixes = {".py", ".yaml", ".yml", ".sh", ".toml"}

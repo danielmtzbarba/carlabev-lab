@@ -521,7 +521,7 @@ def test_iqm_matches_rliable_and_is_deterministic():
 
 
 @pytest.mark.unit
-def test_aggregation_runtime_at_paper_scale():
+def test_aggregation_runtime_at_full_scale():
     """10 seeds x 2 suites x ~1000 episodes, 50k bootstrap reps: well under a minute."""
     import time
 

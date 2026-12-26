@@ -5,9 +5,9 @@ percentile intervals and probability of improvement. They are computed here
 with vectorised NumPy and a seeded generator; tests check them against
 ``rliable==1.2.0``.
 
-Metric set (ADR 0004, ADR 0014):
+Metric set:
 
-- ``success``: Bench2Drive success (ADR 0014), the route is completed with zero
+- ``success``: Bench2Drive success, the route is completed with zero
   infractions. It is the overlap of the next two rates:
 - ``route_completed``: the episode ends with ``termination == "success"``.
 - ``infraction_free``: the episode has no infraction event of any type, whether

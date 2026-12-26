@@ -43,7 +43,7 @@ def _metrics(info: dict) -> dict:
         raise ValueError(
             f"episode_info['metrics'] schema {version}, expected "
             f"{METRICS_SCHEMA_VERSION}: the installed carlabev does not report "
-            "the ENV-01 episode metrics this evaluator reads"
+            "the structured episode metrics this evaluator reads"
         )
     return metrics
 

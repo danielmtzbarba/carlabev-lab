@@ -1,7 +1,7 @@
 """Comfort: nuPlan thresholds applied to the simulator's per-episode comfort extrema.
 
 The simulator reports extrema only (``metrics.comfort``, schema v1); the thresholds
-live here (ADR 0014). An episode is comfortable when every check passes.
+live here. An episode is comfortable when every check passes.
 """
 
 import math

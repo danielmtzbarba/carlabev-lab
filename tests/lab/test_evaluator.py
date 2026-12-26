@@ -1,4 +1,4 @@
-"""The evaluator copies the simulator's episode metrics (ENV-01 schema v1) into records."""
+"""The evaluator copies the simulator's episode metrics (schema v1) into records."""
 
 import json
 from contextlib import closing
@@ -418,7 +418,7 @@ def test_external_record_with_bad_metrics_names_its_line(tmp_path):
 def test_both_trigger_modes_flow_through_records_and_paired_differences(
     monkeypatch, tmp_path
 ):
-    """Authored scenes requested in each mode (the suite will come from ENV-03)."""
+    """Authored scenes requested in each mode (evaluation suites use the scene library)."""
     from CarlaBEV.config import AuthoredSceneReset, build_authored_scene_options
 
     from carlabev_lab.config.loader import load_studies
@@ -489,7 +489,7 @@ def test_csv_and_parquet_agree_on_missing_values(tmp_path):
 @pytest.mark.envdep
 @pytest.mark.parametrize("suffix", ["parquet", "csv"])
 def test_episode_file_schema(monkeypatch, tmp_path, suffix):
-    """LAB-03: required columns and types, nothing missing, one row per episode."""
+    """Required columns and types, nothing missing, one row per episode."""
     from pandas.api import types
 
     from carlabev_lab.cli.session import evaluate_to_file
@@ -577,7 +577,7 @@ class AutopilotPolicy:
 @pytest.mark.integration
 @pytest.mark.envdep
 def test_exported_termination_counts_equal_the_simulators(monkeypatch, tmp_path):
-    """LAB-03: counts per termination cause in the file equal the simulator's."""
+    """Counts per termination cause in the file equal the simulator's."""
     from collections import Counter
 
     from carlabev_lab.config.loader import load_studies
