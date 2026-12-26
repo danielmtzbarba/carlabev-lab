@@ -483,3 +483,60 @@ def test_csv_and_parquet_agree_on_missing_values(tmp_path):
         assert pd.isna(frame.loc[0, "ttc/min_ttc_s"])
         assert frame["infraction/collision_vehicle"].tolist() == [0, 1]
     assert list(parquet.columns) == list(csv.columns)
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+@pytest.mark.parametrize("suffix", ["parquet", "csv"])
+def test_episode_file_schema(monkeypatch, tmp_path, suffix):
+    """LAB-03: required columns and types, nothing missing, one row per episode."""
+    from pandas.api import types
+
+    from carlabev_lab.cli.session import evaluate_to_file
+    from carlabev_lab.config.loader import load_studies
+    from carlabev_lab.evaluation.storage import EPISODE_COLUMNS
+    from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "assets").symlink_to(root / "assets", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    spec = load_studies(root / "configs" / "studies")["high_risk"]["exp_4"]
+    env = spec.env.model_copy(update={"vector": "sync", "max_episode_duration_s": 2.0})
+    spec = spec.model_copy(update={"env": env})
+
+    path = tmp_path / f"eval.{suffix}"
+    records = evaluate_to_file(
+        Idle(),
+        spec,
+        path,
+        episodes=9,
+        num_envs=2,
+        seed=0,
+        step=0,
+        run_id="r",
+        quiet=True,
+    )
+    frame = read_episodes(path)
+
+    # One row per listed episode, each exactly once.
+    assert len(frame) == len(records) == 9
+    assert sorted(frame["episode"]) == list(range(9))
+
+    comfort = [f"comfort/{name}" for name in NUPLAN_COMFORT_V1.extrema]
+    required = [*EPISODE_COLUMNS, *comfort]
+    assert set(required) <= set(frame.columns)
+    assert not frame[required].isna().any().any()
+
+    checks = {
+        str: lambda c: frame[c].map(type).eq(str).all(),
+        int: lambda c: types.is_integer_dtype(frame[c]),
+        float: lambda c: types.is_float_dtype(frame[c]),
+        bool: lambda c: types.is_bool_dtype(frame[c]),
+    }
+    for name, kind in EPISODE_COLUMNS.items():
+        assert checks[kind](name), f"{name} should be {kind.__name__}"
+    for name in comfort:
+        assert types.is_float_dtype(frame[name]), name
+    for name in (c for c in frame.columns if c.startswith("infraction/")):
+        assert types.is_integer_dtype(frame[name]), name

@@ -1,6 +1,6 @@
 import os
 from collections.abc import Iterable
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from pathlib import Path
 
 import pandas as pd
@@ -14,6 +14,15 @@ NESTED = {
     "hazard": "hazard/",
     "seeds": "seeds/",
     "extra": "extra/",
+}
+
+
+# Required columns of an episode file and their types: every scalar field of
+# EpisodeRecord. Nested fields become optional prefixed columns (NESTED).
+EPISODE_COLUMNS: dict[str, type] = {
+    field.name: field.type
+    for field in fields(EpisodeRecord)
+    if field.type in (str, int, float, bool)
 }
 
 
@@ -54,4 +63,10 @@ def write_episodes(path: Path, records: Iterable[EpisodeRecord]) -> int:
 def read_episodes(path: Path) -> pd.DataFrame:
     if path.suffix == ".parquet":
         return pd.read_parquet(path, engine="pyarrow")
-    return pd.read_csv(path)
+    frame = pd.read_csv(path)
+    # CSV cannot tell an empty string from a missing value; required string
+    # columns (e.g. an empty variant or invalid_reason) are empty, never missing.
+    for name, kind in EPISODE_COLUMNS.items():
+        if kind is str and name in frame:
+            frame[name] = frame[name].fillna("").astype(str)
+    return frame
