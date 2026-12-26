@@ -399,6 +399,12 @@ def test_external_record_with_bad_metrics_names_its_line(tmp_path):
     with pytest.raises(ValueError, match=r"external.jsonl:3"):
         read_external_records(path)
 
+    null_return = json.loads(json.dumps(good))
+    null_return["episode_info"]["return"] = None
+    path.write_text(json.dumps(good) + "\n" + json.dumps(null_return) + "\n")
+    with pytest.raises(ValueError, match=r"external.jsonl:2"):
+        read_external_records(path)
+
     path.write_text(json.dumps(good) + "\n")
     (record,) = read_external_records(path)
     assert record.source == "carla"

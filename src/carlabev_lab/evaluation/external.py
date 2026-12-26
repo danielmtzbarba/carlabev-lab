@@ -72,6 +72,6 @@ def read_external_records(path: Path) -> list[EpisodeRecord]:
                 continue
             try:
                 records.append(external_record(json.loads(line)))
-            except (ValueError, KeyError) as error:
+            except (ValueError, KeyError, TypeError) as error:
                 raise ValueError(f"{path}:{number}: {error}") from error
     return records
