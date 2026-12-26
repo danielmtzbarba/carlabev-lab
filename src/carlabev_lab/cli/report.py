@@ -18,9 +18,11 @@ from carlabev_lab.metrics.aggregate import (
     TASK_KEY,
     family_table,
     higher_is_better,
+    improvement_from_runs,
+    invalid_counts,
     invalid_mask,
-    probability_of_improvement,
-    summarise,
+    per_run,
+    summarise_runs,
     variant_differences,
 )
 from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1
@@ -158,15 +160,17 @@ def aggregate(argv: list[str]) -> None:
         },
     )
 
+    runs = per_run(episodes, task_key)  # once; every metric reuses it
+    invalid = invalid_counts(episodes)
     parts = []
     with style.progress(console) as bar:
         task = bar.add_task("bootstrap", total=len(metric_names), stats="")
         for metric in metric_names:
             bar.update(task, stats=style.label(metric).strip())
             parts.append(
-                summarise(
-                    episodes,
-                    task_key=task_key,
+                summarise_runs(
+                    runs,
+                    invalid=invalid,
                     metric_names=[metric],
                     reps=args.reps,
                     seed=args.seed,
@@ -213,14 +217,8 @@ def aggregate(argv: list[str]) -> None:
         a, b = args.compare
         rows = []
         for metric in metric_names:
-            point, low, high = probability_of_improvement(
-                episodes,
-                a,
-                b,
-                metric,
-                task_key=task_key,
-                reps=args.reps,
-                seed=args.seed,
+            point, low, high = improvement_from_runs(
+                runs, a, b, metric, reps=args.reps, seed=args.seed
             )
             rows.append(
                 {

@@ -305,23 +305,48 @@ def summarise(
     A metric that is undefined for some run (collisions per km with no distance
     driven) gets NaN statistics instead of an interval.
     """
+    return summarise_runs(
+        per_run(episodes, task_key),
+        invalid=invalid_counts(episodes),
+        metric_names=metric_names,
+        reps=reps,
+        seed=seed,
+    )
+
+
+def invalid_counts(episodes: pd.DataFrame) -> pd.Series:
+    """Invalid episodes per group, with every group present (0 when none)."""
+    return invalid_mask(episodes).groupby(episodes["group"]).sum().astype(int)
+
+
+def summarise_runs(
+    runs: pd.DataFrame,
+    *,
+    invalid: pd.Series,
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """``summarise`` on a precomputed ``per_run`` table.
+
+    ``invalid`` (from ``invalid_counts``) lists every group, so a group whose
+    episodes are all invalid still gets rows.
+    """
     rows = []
-    invalid = invalid_mask(episodes).groupby(episodes["group"]).sum()
-    all_runs = per_run(episodes, task_key)
-    for group in sorted(episodes["group"].unique()):
-        runs = all_runs[all_runs["group"] == group]
+    for group in sorted(invalid.index):
+        group_runs = runs[runs["group"] == group]
         for metric in metric_names:
-            if runs.empty:  # every episode of the group is invalid
+            if group_runs.empty:  # every episode of the group is invalid
                 stats = _stats(np.full((0, 1), np.nan), reps=reps, seed=seed)
             else:
-                stats = _stats(_matrix(runs, metric), reps=reps, seed=seed)
+                stats = _stats(_matrix(group_runs, metric), reps=reps, seed=seed)
             rows.append(
                 {
                     "group": group,
                     "metric": metric,
-                    "tasks": runs["task"].nunique(),
+                    "tasks": group_runs["task"].nunique(),
                     **stats,
-                    "invalid_episodes": int(invalid.get(group, 0)),
+                    "invalid_episodes": int(invalid[group]),
                     **_versions(metric),
                 }
             )
@@ -472,8 +497,16 @@ def probability_of_improvement(
     For metrics where lower is better (collision rates, collisions per km) the
     scores are negated first, so the result always reads as "``a`` is better".
     """
+    return improvement_from_runs(
+        per_run(episodes, task_key), a, b, metric, reps=reps, seed=seed
+    )
+
+
+def improvement_from_runs(
+    runs: pd.DataFrame, a: str, b: str, metric: str, *, reps: int, seed: int
+) -> tuple[float, float, float]:
+    """``probability_of_improvement`` on a precomputed ``per_run`` table."""
     sign = 1.0 if higher_is_better(metric) else -1.0
-    runs = per_run(episodes, task_key)
     pair = [runs[runs["group"] == group] for group in (a, b)]
     for group, group_runs in zip((a, b), pair, strict=True):
         if group_runs.empty:
