@@ -25,6 +25,7 @@ Each file in `configs/studies/` has a `base` run specification and a set of expe
 | `high_risk` | Authored pedestrian crossings, lead vehicle braking, and red light violations. |
 | `navigation_difficulty` | Traffic difficulty settings. |
 | `navigation_medium_*` | Observations at medium difficulty: field of view anchors, semantic channels, temporal fusion. |
+| `action_trainer_ablation` | Action spaces crossed with PPO trainer settings, on tuning seeds and the scene library's tuning split (see [Action spaces and seeds](#action-spaces-and-seeds)). |
 
 ```bash
 uv run --locked drl config list
@@ -144,6 +145,38 @@ Channel counts emitted by the simulator at `frame_stack=4` and `obs_size=[96, 96
 | `bev_semantic` | `7-class` | `stack` | `(28, 96, 96)` | `float32` `[0, 1]` |
 | `bev_semantic` | `6-class` | `vehicle_temporal` | `(8, 96, 96)` | `float32` `[0, 1]` |
 | `bev_semantic` | `6-class` | `vehicle_weighted` | `(6, 96, 96)` | `float32` `[0, 1]` |
+
+## Action spaces and seeds
+
+A study picks a simulator action profile with `env.action_profile_id` and can reshape it with an action wrapper from `carlabev_lab.envs.actions`:
+
+| Action space | Study settings | Policy head |
+| --- | --- | --- |
+| 30 discrete actions | `action_profile_id: discrete30_v1` | categorical |
+| 16 or 10 of them | `discrete30_v1` plus `DiscreteSubset` with `subset: discrete30_sub16_v1` or `discrete30_sub10_v1` | categorical |
+| Gas, steering, brake | `action_profile_id: continuous_gsb_v1` | squashed Gaussian (`continuous_head: squashed_gaussian`, the default) |
+| Steering and combined acceleration in [-1, 1] | `continuous_gsb_v1` plus `Continuous2D` | Beta (`continuous_head: beta` in the PPO parameters) |
+
+The subsets keep braking, straight driving at every throttle level and the sharpest low-speed turns of `discrete30_v1`, so only the number of actions changes; they are defined by their (gas, steer, brake) entries and checked against the simulator's table. `Continuous2D` plays positive acceleration as throttle and negative as brake. The Beta head draws each dimension from Beta(α, β) with α, β = softplus + 1 and acts with the mode when evaluating deterministically. `drl config validate` rejects a head that does not fit the study's final action space.
+
+Seeds come from disjoint ranges (`tracking/seeding.py`), so decision-making runs never share a seed with runs that support claims:
+
+| Namespace | Seeds | Used by |
+| --- | --- | --- |
+| `train` | 0–9999 | Studies with `seed_namespace: train` (the default) |
+| `tuning` | 10000–19999 | Studies with `seed_namespace: tuning`, e.g. ablations |
+| `evaluation` | 20000–29999 | The fixed evaluation episode list (20000) |
+
+`drl train` refuses a seed outside its study's namespace before creating anything.
+
+The `action_trainer_ablation` study crosses the four non-Gaussian action spaces above with reward clipping or normalisation, return normalisation off or on, and three entropy schedules (`ent_coef` 0.015 with cosine decay to 0.2× or 0.5×, or constant): 48 experiments of 1M steps. `tools/action_trainer_ablation.py` writes the YAML; edit the tool, not the file. It needs the `navigation_v1` library (see [Scene libraries](#scene-libraries)). With tuning seeds 10000–10004:
+
+```bash
+mkdir -p logs
+STUDY=action_trainer_ablation \
+EXPERIMENTS="$(uv run --locked python tools/action_trainer_ablation.py --names)" \
+SEEDS="10000 10001 10002 10003 10004" sbatch --array=0-239 infra/slurm/train_array.sh
+```
 
 ## Development
 

@@ -84,3 +84,88 @@ def test_input_scaling_is_fixed_by_observation_space_not_batch():
 
     assert torch.allclose(val_alone, val_mixed, atol=1e-6)
     assert torch.equal(act_alone, act_mixed)
+
+
+def beta_model(low=(-1.0, -1.0), high=(1.0, 1.0)):
+    space = gym.spaces.Box(np.array(low, np.float32), np.array(high, np.float32))
+    obs_space = gym.spaces.Box(0.0, 1.0, (4, 64, 64), np.float32)
+    cfg = model_config(
+        obs_space, space, channels=[8, 16, 16], features=32, continuous_head="beta"
+    )
+    return build_actor_critic(cfg), cfg
+
+
+@pytest.mark.unit
+def test_beta_head_log_prob_entropy_and_bounds():
+    torch.manual_seed(0)
+    model, cfg = beta_model(low=(-1.0, 0.0), high=(1.0, 2.0))
+    assert cfg["kind"] == "beta" and cfg["actions"] == 2
+    obs = torch.rand(16, 4, 64, 64)
+    raw, action, log_prob, entropy, _ = model.act(obs)
+
+    low, span = torch.tensor([-1.0, 0.0]), torch.tensor([2.0, 2.0])
+    assert ((raw > 0) & (raw < 1)).all()
+    torch.testing.assert_close(action, low + span * raw)
+    dist = model.distribution(model.encoder(obs))
+    torch.testing.assert_close(log_prob, dist.log_prob(raw).sum(-1) - span.log().sum())
+    torch.testing.assert_close(entropy, dist.entropy().sum(-1) + span.log().sum())
+
+    # Re-evaluating a stored action gives the same log-probability (PPO ratio 1).
+    _, _, again, _, _ = model.act(obs, raw_action=raw)
+    torch.testing.assert_close(again, log_prob)
+
+
+@pytest.mark.unit
+def test_beta_head_deterministic_action_is_the_mode():
+    torch.manual_seed(1)
+    model, _ = beta_model()
+    obs = torch.rand(8, 4, 64, 64)
+    raw, action, _, _, _ = model.act(obs, deterministic=True)
+    dist = model.distribution(model.encoder(obs))
+    alpha, beta = dist.concentration1, dist.concentration0
+    assert (alpha > 1).all() and (beta > 1).all()  # softplus + 1
+    torch.testing.assert_close(raw, (alpha - 1) / (alpha + beta - 2))
+    torch.testing.assert_close(action, 2 * raw - 1)
+    # Freshly initialised, the policy is centred: no steering, no acceleration.
+    assert action.abs().max() < 0.05
+
+
+@pytest.mark.unit
+def test_beta_head_stays_finite_at_the_bounds_and_has_gradients():
+    model, _ = beta_model()
+    obs = torch.rand(4, 4, 64, 64)
+    edges = torch.tensor([[0.0, 1.0], [1.0, 0.0], [0.0, 0.0], [1.0, 1.0]])
+    _, action, log_prob, entropy, value = model.act(obs, raw_action=edges)
+    assert torch.isfinite(log_prob).all()
+    loss = -(log_prob.mean() + entropy.mean()) + value.pow(2).mean()
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)
+
+
+@pytest.mark.unit
+def test_heads_are_paired_with_matching_action_spaces():
+    obs_space = gym.spaces.Box(0.0, 1.0, (4, 64, 64), np.float32)
+    with pytest.raises(ValueError, match="needs a continuous action space"):
+        model_config(
+            obs_space,
+            gym.spaces.Discrete(30),
+            channels=[8],
+            features=8,
+            continuous_head="beta",
+        )
+    two_d = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
+    with pytest.raises(ValueError, match="for \\(gas, steer, brake\\)"):
+        model_config(obs_space, two_d, channels=[8], features=8)
+
+
+@pytest.mark.unit
+def test_checkpoints_from_before_the_beta_head_still_load():
+    obs_space = gym.spaces.Box(0.0, 1.0, (4, 64, 64), np.float32)
+    gsb = gym.spaces.Box(
+        np.array([0.0, -1.0, 0.0], np.float32), np.array([1.0, 1.0, 1.0], np.float32)
+    )
+    cfg = model_config(obs_space, gsb, channels=[8, 16, 16], features=32)
+    assert cfg["kind"] == "squashed_gaussian"
+    old = dict(cfg, kind="continuous")  # the name older checkpoints carry
+    assert type(build_actor_critic(old)) is type(build_actor_critic(cfg))
