@@ -403,3 +403,52 @@ def test_external_record_with_bad_metrics_names_its_line(tmp_path):
     assert record.source == "carla"
     assert record.extra == {"carla_version": "1.0", "collision_sensor_hits": 0}
     assert record.route_completion == 0.75
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_both_trigger_modes_flow_through_records_and_paired_differences(
+    monkeypatch, tmp_path
+):
+    """Authored scenes requested in each mode (the suite will come from ENV-03)."""
+    from CarlaBEV.config import AuthoredSceneReset, build_authored_scene_options
+
+    from carlabev_lab.config.loader import load_studies
+    from carlabev_lab.envs.factory import build_vector_env
+    from carlabev_lab.evaluation.storage import episodes_frame
+    from carlabev_lab.metrics.aggregate import variant_differences
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "assets").symlink_to(root / "assets", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    spec = load_studies(root / "configs" / "studies")["high_risk"]["exp_4"]
+    env = spec.env.model_copy(update={"vector": "sync", "max_episode_duration_s": 3.0})
+
+    episodes = []
+    for scene in ("jaywalk-01.01", "leadbrake-01.01"):
+        for mode in ("non_reactive", "reactive"):
+            options = build_authored_scene_options(
+                AuthoredSceneReset(
+                    config_file=f"assets/scenes/{scene}.json", trigger_mode=mode
+                )
+            )
+            episodes.append(
+                Episode(len(episodes), "0:catalog", 7, options, variant=mode)
+            )
+
+    records = []
+    with closing(build_vector_env(env, num_envs=2, seed=0, evaluation=True)) as envs:
+        for seed in (0, 1):  # two "training seeds" of the same policy
+            records += evaluate(
+                Idle(), envs, episodes, run_id="r", seed=seed, checkpoint_step=0
+            )
+
+    assert len(records) == 8
+    for record in records:
+        assert record.variant == episodes[record.episode].variant
+        assert record.family in {"jaywalk", "lead_brake"}
+        assert record.hazard["trigger_mode"] == record.variant
+    frame = episodes_frame(records).assign(group="idle")
+    table = variant_differences(frame, metric_names=["route_completion"], reps=100)
+    assert set(table["family"]) == {"jaywalk", "lead_brake", "mean"}

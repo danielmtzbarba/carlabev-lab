@@ -35,11 +35,15 @@ COMMANDS: dict[str, Command] = {
         "carlabev_lab.cli.evaluate:main",
     ),
     "report aggregate": Command(
-        "Intervals across seeds from episode files",
+        "Statistics across seeds from episode files (own or external)",
         2,
         "carlabev_lab.cli.report:aggregate",
     ),
-    "report tables": Command("Export summary tables", 2),
+    "report tables": Command(
+        "Per-family tables and paired variant differences",
+        2,
+        "carlabev_lab.cli.report:tables",
+    ),
     "report curves": Command("Export learning curves and convergence", 3),
     "scene build": Command(
         "Build a scene library with splits", 3, "carlabev_lab.cli.scene:build"
