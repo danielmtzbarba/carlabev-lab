@@ -2,10 +2,13 @@
 
 Metric set (ADR 0004, ADR 0014):
 
-- ``success``: Bench2Drive success, the route is completed with zero infractions.
-  ``success_raw`` is the plain ``termination == "success"`` rate.
-- Termination rates: ``collision``, ``timeout`` (``max_actions``), ``off_road``,
-  ``out_of_bounds``.
+- ``success``: Bench2Drive success (ADR 0014), the route is completed with zero
+  infractions. It is the overlap of the next two rates:
+- ``route_completed``: the episode ends with ``termination == "success"``.
+- ``infraction_free``: the episode has no infraction event of any type, whether
+  or not it completed the route.
+- Other termination rates: ``collision``, ``timeout`` (``max_actions``),
+  ``off_road``, ``out_of_bounds``.
 - ``route_completion`` (the simulator's value) and ``driving_score``.
 - ``comfortable``: every nuPlan comfort check passes.
 - Collisions per km, total and by type: collisions over distance driven, summed
@@ -32,7 +35,7 @@ from carlabev_lab.metrics.driving_score import (
 )
 
 TERMINATIONS = {
-    "success_raw": "success",
+    "route_completed": "success",
     "collision": "collision",
     "timeout": "max_actions",
     "off_road": "off_road",
@@ -40,6 +43,7 @@ TERMINATIONS = {
 }
 RATES = (
     "success",
+    "infraction_free",
     *TERMINATIONS,
     "route_completion",
     "driving_score",
@@ -101,6 +105,7 @@ def summarize_eval_records(
             r.termination == "success" and not any(r.infractions.values())
             for r in valid
         ),
+        "eval/infraction_free": mean(not any(r.infractions.values()) for r in valid),
     }
     for name, termination in TERMINATIONS.items():
         stats[f"eval/{name}"] = mean(r.termination == termination for r in valid)
@@ -169,6 +174,7 @@ def episode_scores(
         scored[f"infraction/{name}"] = counts[name]
     termination = episodes["termination"]
     clean = counts.sum(axis=1) == 0
+    scored["infraction_free"] = clean.astype(float)
     scored["success"] = ((termination == "success") & clean).astype(float)
     for name, cause in TERMINATIONS.items():
         scored[name] = (termination == cause).astype(float)

@@ -197,8 +197,14 @@ def test_live_summary_counts_invalid_and_survives_an_all_invalid_batch():
     bad = EpisodeRecord(
         **base | {"route_length_m": 0.0, "invalid_reason": "zero_length_route"}
     )
-    stats = summarize_eval_records([EpisodeRecord(**base), bad])
+    red = EpisodeRecord(**base | {"infractions": {"red_light": 1}})
+    stats = summarize_eval_records([EpisodeRecord(**base), red, bad])
     assert stats["eval/invalid"] == 1.0
+    assert stats["eval/route_completed"] == 1.0
+    assert stats["eval/infraction_free"] == 0.5
+    assert stats["eval/success"] == 0.5
+
+    stats = summarize_eval_records([EpisodeRecord(**base), bad])
     assert stats["eval/success"] == 1.0 and stats["eval/driving_score"] == 1.0
 
     stats = summarize_eval_records([bad])
@@ -220,16 +226,21 @@ def frame(*rows):
 
 
 @pytest.mark.unit
-def test_success_needs_zero_infractions_and_raw_success_is_kept():
+def test_success_is_route_completed_and_infraction_free():
     scored = episode_scores(
         frame(
             {"infraction/collision_vehicle": 0},
             {"infraction/collision_vehicle": 0, "infraction/red_light": 1},
             {"infraction/collision_vehicle": 0, "infraction/route_deviation": 1},
+            {"termination": "max_actions", "infraction/collision_vehicle": 0},
+            {"termination": "collision", "infraction/collision_vehicle": 1},
         )
     )
-    assert scored["success_raw"].tolist() == [1.0, 1.0, 1.0]
-    assert scored["success"].tolist() == [1.0, 0.0, 0.0]
+    assert scored["route_completed"].tolist() == [1.0, 1.0, 1.0, 0.0, 0.0]
+    assert scored["infraction_free"].tolist() == [1.0, 0.0, 0.0, 1.0, 0.0]
+    assert scored["success"].tolist() == [1.0, 0.0, 0.0, 0.0, 0.0]
+    overlap = scored["route_completed"] * scored["infraction_free"]
+    assert scored["success"].tolist() == overlap.tolist()
 
 
 @pytest.mark.unit
@@ -237,7 +248,13 @@ def test_termination_rates_cover_every_simulator_cause():
     causes = ["success", "collision", "max_actions", "off_road", "out_of_bounds"]
     rows = [{"termination": c, "infraction/collision_vehicle": 0} for c in causes]
     scored = episode_scores(frame(*rows))
-    for name in ("success_raw", "collision", "timeout", "off_road", "out_of_bounds"):
+    for name in (
+        "route_completed",
+        "collision",
+        "timeout",
+        "off_road",
+        "out_of_bounds",
+    ):
         assert scored[name].sum() == 1.0, name
 
 
