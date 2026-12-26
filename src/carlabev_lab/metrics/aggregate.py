@@ -1,117 +1,530 @@
-"""Per run means, then statistics across seeds (rliable)."""
+"""Episode metrics, per run values, then statistics across seeds.
 
-import warnings
+Statistics follow rliable (Agarwal et al., 2021): IQM with stratified bootstrap
+percentile intervals and probability of improvement. They are computed here
+with vectorised NumPy and a seeded generator; tests check them against
+``rliable==1.2.0``.
+
+Metric set:
+
+- ``success``: Bench2Drive success, the route is completed with zero
+  infractions. It is the overlap of the next two rates:
+- ``route_completed``: the episode ends with ``termination == "success"``.
+- ``infraction_free``: the episode has no infraction event of any type, whether
+  or not it completed the route.
+- Other termination rates: ``collision``, ``timeout`` (``max_actions``),
+  ``off_road``, ``out_of_bounds``.
+- ``route_completion`` (the simulator's value) and ``driving_score``.
+- ``comfortable``: every nuPlan comfort check passes.
+- Collisions per km, total and by type: collisions over distance driven, summed
+  over a run's episodes (a ratio of sums, so short episodes do not dominate).
+  Undefined (NaN) for a run that drove no distance.
+
+Invalid episodes (``invalid_reason`` set by the evaluator) are left out of every
+metric and counted.
+"""
+
 from collections.abc import Sequence
+from functools import reduce
 
 import numpy as np
 import pandas as pd
-from rliable import library, metrics
 
 from carlabev_lab.core.records import EpisodeRecord
-from carlabev_lab.metrics.driving_score import driving_score
+from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1, ComfortTable
+from carlabev_lab.metrics.driving_score import (
+    DEFAULT_PENALTIES,
+    InfractionTable,
+    score_record,
+)
 
-RATES = ("success", "collision", "timeout", "route_completion", "driving_score")
-
-
-def _interval_estimates(score_dict, func, *, reps: int, seed: int):
-    # rliable 1.2.0 forwards `random_state` to arch's bootstrap, which emits a
-    # deprecation FutureWarning on newer arch releases.
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"random_state is deprecated",
-            category=FutureWarning,
-            module=r"arch\.bootstrap",
-        )
-        return library.get_interval_estimates(
-            score_dict,
-            func,
-            reps=reps,
-            random_state=np.random.RandomState(seed),
-        )
-
-
-def summarize_eval_records(records: Sequence[EpisodeRecord]) -> dict[str, float]:
-    """Flat scalar summary of one evaluation batch for logging sinks."""
-    if not records:
-        return {}
-    n = len(records)
-    return {
-        "eval/success": sum(r.termination == "success" for r in records) / n,
-        "eval/collision": sum(r.termination == "collision" for r in records) / n,
-        "eval/timeout": sum(r.termination == "max_actions" for r in records) / n,
-        "eval/route_completion": sum(r.route_completion for r in records) / n,
-        "eval/driving_score": sum(
-            driving_score(r.route_completion, r.infractions) for r in records
-        )
-        / n,
-        "eval/return": sum(r.episode_return for r in records) / n,
-        "eval/length": sum(r.length for r in records) / n,
-    }
+TERMINATIONS = {
+    "route_completed": "success",
+    "collision": "collision",
+    "timeout": "max_actions",
+    "off_road": "off_road",
+    "out_of_bounds": "out_of_bounds",
+}
+RATES = (
+    "success",
+    "infraction_free",
+    *TERMINATIONS,
+    "route_completion",
+    "driving_score",
+    "comfortable",
+)
+COLLISIONS = ("collision_pedestrian", "collision_vehicle", "collision_layout")
+PER_KM = {
+    "collisions_per_km": COLLISIONS,
+    **{f"{name}_per_km": (name,) for name in COLLISIONS},
+}
+METRICS = (*RATES, *PER_KM)
+REQUIRED_COLUMNS = (
+    "termination",
+    "route_length_m",
+    "route_progress_m",
+    "route_completion",
+    "distance_driven_m",
+    "distance_offroad_m",
+)
 
 
-def episode_scores(episodes: pd.DataFrame) -> pd.DataFrame:
-    infractions = episodes.filter(like="infraction/").fillna(0)
-    scored = episodes.copy()
-    scored["success"] = (episodes["termination"] == "success").astype(float)
-    scored["collision"] = (episodes["termination"] == "collision").astype(float)
-    scored["timeout"] = (episodes["termination"] == "max_actions").astype(float)
-    scored["driving_score"] = [
-        driving_score(
-            completion,
-            {
-                column.removeprefix("infraction/"): int(value)
-                for column, value in row.items()
-                if value
+def _resample(matrix: np.ndarray, reps: int, rng: np.random.Generator):
+    """Bootstrap draws of ``matrix`` (runs x strata), runs resampled per stratum.
+
+    The scheme of rliable's stratified bootstrap; yields chunks of draws with
+    shape (count, runs, strata).
+    """
+    for start in range(0, reps, 1000):
+        count = min(1000, reps - start)
+        index = rng.integers(matrix.shape[0], size=(count, *matrix.shape))
+        yield np.take_along_axis(np.broadcast_to(matrix, index.shape), index, axis=1)
+
+
+def _iqm(scores: np.ndarray) -> np.ndarray:
+    """Interquartile mean over the last two axes (rliable's aggregate_iqm).
+
+    Same as ``scipy.stats.trim_mean(flat, 0.25)``: drop ``int(0.25 n)`` values
+    at each end of the sorted scores and average the rest.
+    """
+    flat = np.sort(scores.reshape(*scores.shape[:-2], -1), axis=-1)
+    cut = int(0.25 * flat.shape[-1])
+    return flat[..., cut : flat.shape[-1] - cut].mean(axis=-1)
+
+
+def _mean(scores: np.ndarray) -> np.ndarray:
+    return scores.mean(axis=(-2, -1))
+
+
+AGGREGATES = {"iqm": _iqm, "mean": _mean}
+
+
+def _percentile_interval(draws: np.ndarray, size: float = 0.95) -> tuple[float, float]:
+    tail = (1.0 - size) / 2 * 100
+    low, high = np.percentile(draws, [tail, 100 - tail])
+    return float(low), float(high)
+
+
+class RunningSummary:
+    """The flat evaluation summary, updated one record at a time in O(1).
+
+    Invalid episodes are counted in ``eval/invalid`` and left out of the rates,
+    which are NaN while no valid episode has been added.
+    """
+
+    RATE_KEYS = (
+        "success",
+        "infraction_free",
+        *TERMINATIONS,
+        "route_completion",
+        "driving_score",
+        "comfortable",
+        "return",
+        "length",
+    )
+
+    def __init__(self, comfort: ComfortTable = NUPLAN_COMFORT_V1):
+        self.comfort = comfort
+        self.invalid = 0
+        self.valid = 0
+        self.sums = dict.fromkeys(self.RATE_KEYS, 0.0)
+        self.km = 0.0
+        self.collisions = 0
+
+    def add(self, record: EpisodeRecord) -> None:
+        if record.invalid_reason:
+            self.invalid += 1
+            return
+        self.valid += 1
+        clean = not any(record.infractions.values())
+        values = {
+            "success": record.termination == "success" and clean,
+            "infraction_free": clean,
+            **{
+                name: record.termination == cause
+                for name, cause in TERMINATIONS.items()
             },
+            "route_completion": record.route_completion,
+            "driving_score": score_record(record).score,
+            "comfortable": all(self.comfort.evaluate(record.comfort).values()),
+            "return": record.episode_return,
+            "length": record.length,
+        }
+        for key, number in values.items():
+            self.sums[key] += float(number)
+        self.km += record.distance_driven_m / 1000.0
+        self.collisions += sum(record.infractions.get(c, 0) for c in COLLISIONS)
+
+    def stats(self) -> dict[str, float]:
+        if not self.valid + self.invalid:
+            return {}
+        nan = float("nan")
+        stats = {"eval/invalid": float(self.invalid)}
+        for key in self.RATE_KEYS:
+            stats[f"eval/{key}"] = self.sums[key] / self.valid if self.valid else nan
+        stats["eval/collisions_per_km"] = (
+            self.collisions / self.km if self.km > 0 else nan
         )
-        for completion, (_, row) in zip(
-            episodes["route_completion"], infractions.iterrows(), strict=True
+        return stats
+
+
+def summarize_eval_records(
+    records: Sequence[EpisodeRecord], comfort: ComfortTable = NUPLAN_COMFORT_V1
+) -> dict[str, float]:
+    """Flat scalar summary of one evaluation batch for logging sinks."""
+    running = RunningSummary(comfort)
+    for record in records:
+        running.add(record)
+    return running.stats()
+
+
+def invalid_mask(episodes: pd.DataFrame) -> pd.Series:
+    """Episodes the evaluator marked invalid (files from other writers may lack the column)."""
+    if "invalid_reason" not in episodes.columns:
+        return pd.Series(False, index=episodes.index)
+    return episodes["invalid_reason"].fillna("").astype(str) != ""
+
+
+def _infraction_counts(episodes: pd.DataFrame, table: InfractionTable) -> pd.DataFrame:
+    """One column per infraction the table knows; types never reported count 0."""
+    present = {
+        column.removeprefix("infraction/"): column
+        for column in episodes.columns
+        if column.startswith("infraction/")
+    }
+    counts = episodes[list(present.values())].fillna(0).astype("int64")
+    counts.columns = list(present)
+    unmapped = {name for name in present if counts[name].any()} - table.names
+    if unmapped:
+        raise ValueError(
+            f"Unmapped infractions for {table.version}: {sorted(unmapped)}"
         )
+    return counts.reindex(columns=sorted(table.names), fill_value=0)
+
+
+def episode_scores(
+    episodes: pd.DataFrame,
+    table: InfractionTable = DEFAULT_PENALTIES,
+    comfort: ComfortTable = NUPLAN_COMFORT_V1,
+) -> pd.DataFrame:
+    """Per-episode metric columns; the same definitions as ``score_record``."""
+    missing = [c for c in REQUIRED_COLUMNS if c not in episodes.columns]
+    missing += [
+        f"comfort/{name}"
+        for name in comfort.extrema
+        if f"comfort/{name}" not in episodes.columns
     ]
+    if missing:
+        raise ValueError(
+            f"Episodes lack {missing}: they were written before the evaluator "
+            "read the simulator's schema v1 metrics; evaluate again"
+        )
+    if (episodes["route_length_m"] <= 0).any():
+        raise ValueError("Zero-length routes: leave invalid episodes out first")
+
+    scored = episodes.copy()
+    counts = _infraction_counts(episodes, table)
+    for name in counts.columns:
+        scored[f"infraction/{name}"] = counts[name]
+    termination = episodes["termination"]
+    clean = counts.sum(axis=1) == 0
+    scored["infraction_free"] = clean.astype(float)
+    scored["success"] = ((termination == "success") & clean).astype(float)
+    for name, cause in TERMINATIONS.items():
+        scored[name] = (termination == cause).astype(float)
+
+    progress = episodes["route_progress_m"] - episodes["distance_offroad_m"]
+    rc = (progress / episodes["route_length_m"]).clip(lower=0.0)
+    penalty = pd.Series(1.0, index=episodes.index)
+    for name, coefficient in table.penalties.items():
+        penalty *= coefficient ** counts[name]
+    scored["driving_score_rc"] = rc
+    scored["driving_score_penalty"] = penalty
+    scored["driving_score"] = rc * penalty
+
+    checks = []
+    for check in comfort.checks:
+        column = f"comfort_ok/{check.name}"
+        value = episodes[f"comfort/{check.extremum}"]
+        scored[column] = value.between(check.low, check.high).astype(float)
+        checks.append(column)
+    scored["comfortable"] = scored[checks].min(axis=1)
     return scored
+
+
+TASK_KEY = ("suite", "family", "profile", "variant")
+LOWER_IS_BETTER = frozenset(
+    {"collision", "timeout", "off_road", "out_of_bounds", *PER_KM}
+)
+
+
+def higher_is_better(metric: str) -> bool:
+    if metric not in METRICS:
+        raise ValueError(f"Unknown metric {metric!r}; known: {list(METRICS)}")
+    return metric not in LOWER_IS_BETTER
+
+
+def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.DataFrame:
+    """Metric values per group, seed and task; a task joins the ``task_key`` columns."""
+    missing = [column for column in task_key if column not in episodes.columns]
+    if missing:
+        raise ValueError(f"Episodes lack task key columns {missing}; evaluate again")
+    scored = episode_scores(episodes[~invalid_mask(episodes)])
+    keys = [scored[column].fillna("").astype(str) for column in task_key]
+    # Joined column by column so an empty frame (every episode invalid) works.
+    scored["task"] = reduce(lambda left, right: left + "/" + right, keys)
+    grouped = scored.groupby(["group", "seed", "task"])
+    runs = grouped[list(RATES)].mean()
+    km = grouped["distance_driven_m"].sum() / 1000.0
+    for name, columns in PER_KM.items():
+        collisions = grouped[[f"infraction/{c}" for c in columns]].sum().sum(axis=1)
+        runs[name] = (collisions / km).where(km > 0)
+    return runs.reset_index()
 
 
 def _matrix(runs: pd.DataFrame, metric: str) -> np.ndarray:
     """Seeds by tasks, which is what rliable stratifies over."""
-    matrix = runs.pivot_table(index="seed", columns="task", values=metric)
-    if matrix.isna().any().any():
+    matrix = runs.set_index(["seed", "task"])[metric].unstack("task")
+    present = runs.groupby(["seed", "task"]).size().unstack("task")
+    if present.isna().any().any():
         raise ValueError("Every seed needs results for every task")
-    return matrix.to_numpy()
+    return matrix.to_numpy(dtype=float)
 
 
-def per_run(episodes: pd.DataFrame) -> pd.DataFrame:
-    scored = episode_scores(episodes)
-    scored["task"] = scored["suite"] + "/" + scored["scenario"]
-    keys = ["group", "seed", "task"]
-    return scored.groupby(keys, as_index=False)[list(RATES)].mean()
+def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") -> dict:
+    """Mean ± std of per-seed means, and a stratified bootstrap estimate with CI.
+
+    ``aggregate`` is ``"iqm"`` (default) or ``"mean"``; the interval is the 95%
+    percentile interval of the aggregate over ``reps`` stratified bootstrap
+    draws from a generator seeded with ``seed``. NaN anywhere gives NaN
+    statistics.
+    """
+    function = AGGREGATES[aggregate]
+    if matrix.shape[0] == 0:
+        nan = float("nan")
+        return dict(seeds=0, mean=nan, std=nan, iqm=nan, ci_low=nan, ci_high=nan)
+    per_seed = matrix.mean(axis=1)
+    point = low = high = float("nan")
+    if not np.isnan(matrix).any():
+        rng = np.random.default_rng(seed)
+        draws = np.concatenate([function(d) for d in _resample(matrix, reps, rng)])
+        point = float(function(matrix))
+        low, high = _percentile_interval(draws)
+    return {
+        "seeds": len(per_seed),
+        "mean": per_seed.mean(),
+        "std": per_seed.std(ddof=1) if len(per_seed) > 1 else 0.0,
+        "iqm": point,
+        "ci_low": low,
+        "ci_high": high,
+    }
 
 
-def summarise(episodes: pd.DataFrame, *, reps: int = 2000, seed: int = 0):
+def _versions(metric: str) -> dict:
+    return {
+        "higher_is_better": higher_is_better(metric),
+        "driving_score_table": DEFAULT_PENALTIES.version,
+        "comfort_table": NUPLAN_COMFORT_V1.version,
+    }
+
+
+def summarise(
+    episodes: pd.DataFrame,
+    *,
+    task_key: Sequence[str] = TASK_KEY,
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """Per group and metric: mean ± std over seeds, IQM with a stratified bootstrap CI.
+
+    A metric that is undefined for some run (collisions per km with no distance
+    driven) gets NaN statistics instead of an interval.
+    """
+    return summarise_runs(
+        per_run(episodes, task_key),
+        invalid=invalid_counts(episodes),
+        metric_names=metric_names,
+        reps=reps,
+        seed=seed,
+    )
+
+
+def invalid_counts(episodes: pd.DataFrame) -> pd.Series:
+    """Invalid episodes per group, with every group present (0 when none)."""
+    return invalid_mask(episodes).groupby(episodes["group"]).sum().astype(int)
+
+
+def summarise_runs(
+    runs: pd.DataFrame,
+    *,
+    invalid: pd.Series,
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """``summarise`` on a precomputed ``per_run`` table.
+
+    ``invalid`` (from ``invalid_counts``) lists every group, so a group whose
+    episodes are all invalid still gets rows.
+    """
     rows = []
-    for group, runs in per_run(episodes).groupby("group"):
-        for metric in RATES:
-            matrix = _matrix(runs, metric)
-            per_seed = matrix.mean(axis=1)
-            points, intervals = _interval_estimates(
-                {group: matrix},
-                lambda x: np.array([metrics.aggregate_iqm(x)]),
-                reps=reps,
-                seed=seed,
-            )
+    for group in sorted(invalid.index):
+        group_runs = runs[runs["group"] == group]
+        for metric in metric_names:
+            if group_runs.empty:  # every episode of the group is invalid
+                stats = _stats(np.full((0, 1), np.nan), reps=reps, seed=seed)
+            else:
+                stats = _stats(_matrix(group_runs, metric), reps=reps, seed=seed)
             rows.append(
                 {
                     "group": group,
                     "metric": metric,
-                    "seeds": len(per_seed),
-                    "mean": per_seed.mean(),
-                    "std": per_seed.std(ddof=1) if len(per_seed) > 1 else 0.0,
-                    "iqm": points[group][0],
-                    "ci_low": intervals[group][0, 0],
-                    "ci_high": intervals[group][1, 0],
+                    "tasks": group_runs["task"].nunique(),
+                    **stats,
+                    "invalid_episodes": int(invalid[group]),
+                    **_versions(metric),
                 }
             )
     return pd.DataFrame(rows)
+
+
+FAMILY_MEAN = "mean"
+
+
+def family_table(
+    episodes: pd.DataFrame,
+    *,
+    by: Sequence[str] = ("family", "variant"),
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """One row per group, ``by`` value and metric, plus the unweighted family mean.
+
+    Per-row statistics are across seeds. The mean row weighs every value of the
+    first ``by`` column (the family) the same: per seed, the rows of each family
+    (e.g. its variants) are averaged first, then the families; its IQM is
+    stratified over the families. A family with two variants therefore counts
+    as much as one with a single row.
+    """
+    rows = []
+    for group, runs in per_run(episodes, by).groupby("group"):
+        tasks = sorted(runs["task"].unique())
+        families = [task.split("/", 1)[0] for task in tasks]
+        for metric in metric_names:
+            matrix = _matrix(runs, metric)
+            for index, task in enumerate(tasks):
+                stats = _stats(matrix[:, [index]], reps=reps, seed=seed)
+                rows.append(
+                    {"group": group, "task": task, "metric": metric}
+                    | stats
+                    | _versions(metric)
+                )
+            per_family = np.column_stack(
+                [
+                    matrix[:, [f == family for f in families]].mean(axis=1)
+                    for family in sorted(set(families))
+                ]
+            )
+            stats = _stats(per_family, reps=reps, seed=seed)
+            rows.append(
+                {"group": group, "task": FAMILY_MEAN, "metric": metric}
+                | stats
+                | _versions(metric)
+            )
+    return pd.DataFrame(rows)
+
+
+def variant_differences(
+    episodes: pd.DataFrame,
+    *,
+    a: str = "reactive",
+    b: str = "non_reactive",
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """Per group, family and metric: variant ``a`` minus variant ``b``, paired by seed.
+
+    Every seed that has one variant of a family needs the other. The interval is
+    a bootstrap over seeds of the mean difference. The mean row averages the
+    families' differences per seed.
+    """
+    runs = per_run(episodes, ("family", "variant"))
+    runs[["family", "variant"]] = runs["task"].str.split("/", n=1, expand=True)
+    runs = runs[runs["variant"].isin([a, b])]
+    if runs.empty:
+        raise ValueError(f"No episodes with variant {a!r} or {b!r}")
+    rows = []
+    for group, group_runs in runs.groupby("group"):
+        for metric in metric_names:
+            table = group_runs.pivot_table(
+                index="seed", columns=["family", "variant"], values=metric, dropna=False
+            )
+            families = sorted(group_runs["family"].unique())
+            seeds = set(group_runs["seed"])
+            differences = []
+            for family in families:
+                pair = [(family, variant) for variant in (a, b)]
+                if any(column not in table.columns for column in pair):
+                    raise ValueError(f"{group}/{family}: needs both {a!r} and {b!r}")
+                of_family = group_runs[group_runs["family"] == family]
+                for variant in (a, b):
+                    have = set(of_family.loc[of_family["variant"] == variant, "seed"])
+                    if missing := sorted(seeds - have):
+                        raise ValueError(
+                            f"{group}/{family}: every seed needs both {a!r} and "
+                            f"{b!r}; seeds {missing} have no {variant!r} episodes"
+                        )
+                difference = (table[pair[0]] - table[pair[1]]).to_numpy()[:, None]
+                differences.append(difference)
+                rows.append(
+                    {"group": group, "family": family, "metric": metric}
+                    | _stats(
+                        difference,
+                        reps=reps,
+                        seed=seed,
+                        aggregate="mean",
+                    )
+                    | {"difference": f"{a} - {b}"}
+                    | _versions(metric)
+                )
+            all_families = np.hstack(differences)
+            rows.append(
+                {"group": group, "family": FAMILY_MEAN, "metric": metric}
+                | _stats(all_families, reps=reps, seed=seed, aggregate="mean")
+                | {"difference": f"{a} - {b}"}
+                | _versions(metric)
+            )
+    table = pd.DataFrame(rows).rename(columns={"iqm": "estimate"})
+    return table
+
+
+def _improvement(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """P(X > Y) + 0.5 P(X = Y) over all run pairs, averaged over strata.
+
+    ``x`` is (..., runs_x, tasks) and ``y`` is (..., runs_y, tasks). This is
+    rliable's probability of improvement (Mann-Whitney U / (m n) per task).
+    """
+    left, right = x[..., :, None, :], y[..., None, :, :]
+    pairs = (left > right) + 0.5 * (left == right)
+    return pairs.mean(axis=(-3, -2)).mean(axis=-1)
+
+
+def _improvement_interval(
+    x: np.ndarray, y: np.ndarray, *, reps: int, seed: int
+) -> tuple[float, float]:
+    """Percentile CI, resampling X's and Y's runs independently per stratum.
+
+    The scheme of rliable's StratifiedIndependentBootstrap.
+    """
+    rng = np.random.default_rng(seed)
+    draws = [
+        _improvement(xs, ys)
+        for xs, ys in zip(_resample(x, reps, rng), _resample(y, reps, rng), strict=True)
+    ]
+    return _percentile_interval(np.concatenate(draws))
 
 
 def probability_of_improvement(
@@ -120,16 +533,39 @@ def probability_of_improvement(
     b: str,
     metric: str = "success",
     *,
+    task_key: Sequence[str] = TASK_KEY,
     reps: int = 2000,
     seed: int = 0,
 ) -> tuple[float, float, float]:
-    runs = per_run(episodes)
-    pair = tuple(_matrix(runs[runs["group"] == g], metric) for g in (a, b))
-    points, intervals = _interval_estimates(
-        {"pair": pair},
-        metrics.probability_of_improvement,
-        reps=reps,
-        seed=seed,
+    """P(group ``a`` is better than group ``b``) on ``metric``, with a CI.
+
+    For metrics where lower is better (collision rates, collisions per km) the
+    scores are negated first, so the result always reads as "``a`` is better".
+    """
+    return improvement_from_runs(
+        per_run(episodes, task_key), a, b, metric, reps=reps, seed=seed
     )
-    low, high = np.asarray(intervals["pair"]).ravel()
-    return float(points["pair"]), float(low), float(high)
+
+
+def improvement_from_runs(
+    runs: pd.DataFrame, a: str, b: str, metric: str, *, reps: int, seed: int
+) -> tuple[float, float, float]:
+    """``probability_of_improvement`` on a precomputed ``per_run`` table."""
+    sign = 1.0 if higher_is_better(metric) else -1.0
+    pair = [runs[runs["group"] == group] for group in (a, b)]
+    for group, group_runs in zip((a, b), pair, strict=True):
+        if group_runs.empty:
+            raise ValueError(f"No valid episodes for group {group!r}")
+    strata = [set(group_runs["task"]) for group_runs in pair]
+    if strata[0] != strata[1]:
+        only_a, only_b = sorted(strata[0] - strata[1]), sorted(strata[1] - strata[0])
+        raise ValueError(
+            f"{a!r} and {b!r} need results on the same strata; "
+            f"only in {a!r}: {only_a}, only in {b!r}: {only_b}"
+        )
+    # Same strata, so the columns (sorted by label) line up.
+    x, y = (sign * _matrix(group_runs, metric) for group_runs in pair)
+    if np.isnan(x).any() or np.isnan(y).any():
+        return float("nan"), float("nan"), float("nan")
+    low, high = _improvement_interval(x, y, reps=reps, seed=seed)
+    return float(_improvement(x, y)), low, high

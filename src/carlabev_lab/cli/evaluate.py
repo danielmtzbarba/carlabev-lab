@@ -4,63 +4,21 @@ from pathlib import Path
 
 import yaml
 from rich import box
-from rich.console import Console, Group
+from rich.console import Console
 from rich.panel import Panel
-from rich.progress import (
-    BarColumn,
-    MofNCompleteColumn,
-    Progress,
-    SpinnerColumn,
-    TaskProgressColumn,
-    TextColumn,
-    TimeElapsedColumn,
-    TimeRemainingColumn,
-)
 from rich.table import Table
-from rich.text import Text
 
 from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
 from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
+from carlabev_lab.cli.style import fmt_duration as _fmt_duration
+from carlabev_lab.cli.style import progress as _make_progress
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.scenes import default_manifest_path
 from carlabev_lab.config.spec import ProtocolRef, RunSpec
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.evaluation.episodes import episode_list
-from carlabev_lab.metrics.aggregate import summarize_eval_records
+from carlabev_lab.metrics.aggregate import RunningSummary, summarize_eval_records
 from carlabev_lab.policies.actor import load_policy
-
-
-class _SpacedProgress(Progress):
-    """Progress bar rendered with a single blank spacer line above it."""
-
-    def get_renderable(self):
-        return Group(Text(""), super().get_renderable())
-
-
-def _fmt_duration(seconds: float) -> str:
-    if seconds < 60:
-        return f"{seconds:.1f}s"
-    mins, secs = divmod(int(round(seconds)), 60)
-    hours, mins = divmod(mins, 60)
-    if hours:
-        return f"{hours}h {mins:02d}m {secs:02d}s"
-    return f"{mins}m {secs:02d}s"
-
-
-def _make_progress(console: Console) -> Progress:
-    return _SpacedProgress(
-        TextColumn("  "),
-        SpinnerColumn(),
-        TextColumn("[bold cyan]{task.description}[/bold cyan]"),
-        BarColumn(bar_width=24),
-        MofNCompleteColumn(),
-        TaskProgressColumn(),
-        TimeElapsedColumn(),
-        TimeRemainingColumn(),
-        TextColumn("[dim]{task.fields[stats]}[/dim]"),
-        console=console,
-        transient=True,
-    )
 
 
 def _apply_library_override(spec: RunSpec, library_path: Path) -> RunSpec:
@@ -231,15 +189,15 @@ def main(argv: list[str]) -> None:
     )
 
     started = time.perf_counter()
-    running: list[EpisodeRecord] = []
+    running = RunningSummary()
     with _make_progress(console) as progress:
         task = progress.add_task(
             "eval", total=schedule_len, stats="starting vector envs..."
         )
 
         def on_record(record: EpisodeRecord, completed: int, total: int) -> None:
-            running.append(record)
-            cur = summarize_eval_records(running)
+            running.add(record)  # O(1); the bar is refreshed after every episode
+            cur = running.stats()
             progress.update(
                 task,
                 completed=completed,

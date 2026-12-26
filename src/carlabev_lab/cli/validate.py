@@ -26,26 +26,17 @@ import numpy as np
 import pandas as pd
 import torch
 from rich import box
-from rich.console import Console, Group
+from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
-from rich.progress import (
-    BarColumn,
-    MofNCompleteColumn,
-    Progress,
-    SpinnerColumn,
-    TaskProgressColumn,
-    TextColumn,
-    TimeElapsedColumn,
-    TimeRemainingColumn,
-)
 from rich.table import Table
-from rich.text import Text
 
 from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401
 from carlabev_lab.cli import scene as scene_cli
 from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
 from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
+from carlabev_lab.cli.style import fmt_duration as _fmt_duration
+from carlabev_lab.cli.style import progress as _make_progress
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.scenes import (
     SceneManifest,
@@ -68,7 +59,7 @@ from carlabev_lab.envs.scene_builder import (
     verify_strict_replay,
 )
 from carlabev_lab.evaluation.storage import read_episodes
-from carlabev_lab.metrics.aggregate import summarise, summarize_eval_records
+from carlabev_lab.metrics.aggregate import RATES, summarise, summarize_eval_records
 from carlabev_lab.policies.actor import load_policy
 from carlabev_lab.tracking.provenance import collect_provenance, write_provenance
 from carlabev_lab.tracking.run import RunDirectory
@@ -88,16 +79,6 @@ CHECK_TITLES = {
 }
 DEFAULT_SUITE = Path("configs/suites/navigation_v1.yaml")
 Status = Literal["PASS", "WARN", "FAIL"]
-
-
-def _fmt_duration(seconds: float) -> str:
-    if seconds < 60:
-        return f"{seconds:.1f}s"
-    mins, secs = divmod(int(round(seconds)), 60)
-    hours, mins = divmod(mins, 60)
-    if hours:
-        return f"{hours}h {mins:02d}m {secs:02d}s"
-    return f"{mins}m {secs:02d}s"
 
 
 def _status_badge(status: Status) -> str:
@@ -361,29 +342,6 @@ def _library_run_spec(
             policy_mode="deterministic",
         ),
         tags=list(base.tags),
-    )
-
-
-class _SpacedProgress(Progress):
-    """Render one blank spacer line above live progress bars without splitting logs."""
-
-    def get_renderable(self):
-        return Group(Text(""), super().get_renderable())
-
-
-def _make_progress(console: Console, *, indent: str = "  ") -> Progress:
-    return _SpacedProgress(
-        TextColumn(indent, table_column=None),
-        SpinnerColumn(),
-        TextColumn("[bold cyan]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        MofNCompleteColumn(),
-        TextColumn("[dim]{task.fields[stats]}"),
-        TimeElapsedColumn(),
-        TimeRemainingColumn(),
-        console=console,
-        transient=True,
     )
 
 
@@ -1305,7 +1263,9 @@ def _check_eval(
             ],
             ignore_index=True,
         )
-        table = summarise(agg_input, reps=1000, seed=0)
+        # Rates are always defined; collisions per km is NaN for a run that
+        # drove no distance (e.g. a policy standing still), which is not a failure.
+        table = summarise(agg_input, metric_names=RATES, reps=1000, seed=0)
         progress.update(task, completed=len(configs) + 1, stats="done")
     rliable_ok = bool(
         not table.empty

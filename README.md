@@ -38,16 +38,44 @@ uv run --locked drl config validate
 uv run --locked drl train navigation exp_1 --seed 0 --num-envs 14
 uv run --locked drl train navigation exp_1 --seed 0 --resume
 uv run --locked drl eval runs/navigation/exp_1/seed_0 --episodes 1000 --name test
-uv run --locked drl report aggregate --runs runs --name eval
+uv run --locked drl report aggregate --runs runs --name eval --compare navigation/exp_1 navigation/exp_2
+uv run --locked drl report tables --runs runs --name eval
 ```
 
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
 - On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so `--checkpoint-every` is part of the run.
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
-- `drl report aggregate` writes means and interquartile means with bootstrap intervals across seeds to `results/summary.csv`. `--compare A B` adds the probability that group A beats group B.
+- `drl report aggregate` writes, per group (`study/experiment`) and metric, the mean ± std across seeds and the interquartile mean (IQM) with a 95% stratified bootstrap interval to `results/summary.csv`. `--task-key` sets the strata (default `suite,family,profile,variant`), `--metrics` selects metrics, `--reps` and `--seed` set the bootstrap. `--compare A B` adds the probability that A is better than B on every selected metric (`results/summary_compare.csv`); for metrics where lower is better it is computed on negated scores, so it always reads "A is better". Both groups must have results on the same strata.
+- `drl report tables` writes one row per family and trigger mode with an unweighted family mean (`results/tables/families.csv`) and, for families evaluated in both trigger modes, reactive minus non-reactive differences paired by training seed with a 95% interval (`results/tables/variants.csv`). A group that cannot be paired is skipped with a warning.
+- `--external GROUP=PATH` (both report commands, repeatable, globs allowed) adds episode records produced outside the lab, for example by a CARLA harness. Each JSONL line holds the run identity, a `source`, one episode's `episode_info` as the simulator defines it, and optional flat `extra` columns; see `src/carlabev_lab/evaluation/external.py`. Metrics are validated against the simulator's contracts and scored exactly like the lab's own episodes.
+- Episodes whose route has no length are kept in the episode file with `invalid_reason` set, left out of every metric, and counted (`invalid_episodes`). `drl scene verify` and `freeze` reject such scenes.
 
 `infra/slurm/train_array.sh` submits experiments and seeds as a job array.
+
+## Metrics
+
+The lab reports what the simulator reports: every value comes from the simulator's episode metrics (`episode_info["metrics"]`, schema 1), and the lab only combines them.
+
+| Metric | Definition |
+| --- | --- |
+| `success` | The route is completed with zero infractions of any type (Bench2Drive). |
+| `route_completed` | The episode ends with `termination == "success"`. |
+| `infraction_free` | No infraction event of any type, whether or not the route was completed. |
+| `collision`, `timeout`, `off_road`, `out_of_bounds` | Rate of each termination cause (`timeout` is `max_actions`). |
+| `route_completion` | The simulator's route completion. |
+| `driving_score` | Route completion times infraction penalties (below). |
+| `comfortable` | Every nuPlan comfort threshold holds on the simulator's per-episode extrema (`metrics/comfort.py`, table `nuplan_comfort_v1`). |
+| `collisions_per_km` and by type | Collisions over distance driven, summed over a run's episodes; undefined for a run that drove no distance. |
+
+Driving Score: `DS = RC × Π coefficient^count`, where route completion `RC = max(0, (route_progress_m − distance_offroad_m) / route_length_m)`, so only a run that completes its route without leaving the road has `RC = 1`. Coefficient tables are versioned and every summary records the one used:
+
+| Table | Pedestrian | Vehicle | Layout | Red light | Route deviation | Sustained off-road |
+| --- | --- | --- | --- | --- | --- | --- |
+| `penalties_v1` | 0.50 | 0.60 | 0.65 | 0.70 | — | — |
+| `penalties_v2` (default) | 0.50 | 0.60 | 0.65 | 0.70 | 0.70 | 0.70 |
+
+An infraction type a table does not list is an error. Statistics follow rliable (IQM, stratified bootstrap percentile intervals, probability of improvement) and are computed with a vectorised bootstrap seeded per call, so results do not depend on other code using NumPy's global random state; tests compare them with `rliable==1.2.0`.
 
 ## Scene libraries
 
@@ -76,7 +104,7 @@ The other commands listed by `drl --help` are not implemented yet, hyperparamete
 | `training`, `evaluation`, `metrics` | Runner and callbacks, fixed-list evaluation, aggregation |
 | `tracking`, `cli` | Run folders, seeds, logs; commands |
 
-A run folder `runs/<study>/<experiment>/seed_<seed>/` holds `config.yaml`, `provenance.json`, `metrics.jsonl`, `tensorboard/`, `checkpoints/` and `episodes/` (`train.jsonl` for streaming training episodes and `eval*.parquet` for evaluated episodes, one row per episode).
+A run folder `runs/<study>/<experiment>/seed_<seed>/` holds `config.yaml`, `provenance.json`, `metrics.jsonl`, `tensorboard/`, `checkpoints/` and `episodes/` (`train.jsonl` for streaming training episodes and `eval*.parquet` for evaluated episodes, one row per episode). Evaluated-episode files have the required columns listed in `EPISODE_COLUMNS` (`src/carlabev_lab/evaluation/storage.py`) plus prefixed groups: `infraction/` (counts by type), `comfort/`, `ttc/`, `hazard/`, `seeds/` and, for external records, `extra/`. CSV works as well as Parquet.
 
 ## Validation suite
 

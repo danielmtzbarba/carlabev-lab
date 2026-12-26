@@ -1,4 +1,4 @@
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Iterator, Sequence
 
 import numpy as np
@@ -7,17 +7,8 @@ from carlabev_lab.core.policy import Policy
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.evaluation.episodes import Episode
 
-COMFORT = (
-    "mean_abs_accel_long",
-    "mean_abs_accel_lat",
-    "mean_abs_jerk_long",
-    "mean_abs_jerk_lat",
-    "mean_abs_yaw_rate",
-    "mean_abs_yaw_acc",
-    "comfort_violation_rate",
-    "harsh_brake_rate",
-)
-MOVING_ACTORS = ("vehicle", "pedestrian")
+METRICS_SCHEMA_VERSION = 1
+SEED_KEYS = ("scene_seed", "route_seed", "traffic_seed", "variation_seed")
 
 
 def _value(info: dict, key: str, slot: int, default=None):
@@ -27,21 +18,127 @@ def _value(info: dict, key: str, slot: int, default=None):
     return info[key][slot]
 
 
-def _infractions(info: dict, episode: dict, slot: int) -> dict[str, int]:
-    found = {}
-    termination = str(episode["termination"][slot])
-    if termination == "collision":
-        actor = _value(info.get("collision", {}), "collided", slot)
-        kind = actor if actor in MOVING_ACTORS else "static"
-        found[f"collision_{kind}"] = 1
-    if termination == "max_actions":
-        found["timeout"] = 1
-    if termination in ("off_road", "out_of_bounds"):
-        found[termination] = 1
-    red = int(_value(episode, "red_light_violations", slot, 0))
-    if red:
-        found["red_light"] = red
-    return found
+def _section(info: dict, key: str, slot: int) -> dict:
+    """One slot of a nested vector info dict, keeping only the keys it reported."""
+    if key not in info or not info.get(f"_{key}", np.ones(slot + 1, bool))[slot]:
+        return {}
+    nested = info[key]
+    out = {}
+    for name, values in nested.items():
+        if name.startswith("_"):
+            continue
+        if isinstance(values, dict):
+            out[name] = _section(nested, name, slot)
+        elif nested.get(f"_{name}", np.ones(slot + 1, bool))[slot]:
+            out[name] = values[slot]
+    return out
+
+
+def _metrics(info: dict) -> dict:
+    metrics = info.get("metrics") or {}
+    version = metrics.get("metrics_schema_version")
+    if version is not None:
+        version = int(version)
+    if version != METRICS_SCHEMA_VERSION:
+        raise ValueError(
+            f"episode_info['metrics'] schema {version}, expected "
+            f"{METRICS_SCHEMA_VERSION}: the installed carlabev does not report "
+            "the structured episode metrics this evaluator reads"
+        )
+    return metrics
+
+
+def _infraction_counts(events) -> dict[str, int]:
+    return dict(Counter(str(event["type"]) for event in events))
+
+
+def _optional_float(value) -> float | None:
+    return None if value is None else float(value)
+
+
+def _ttc(ttc: dict) -> dict[str, float | None]:
+    out = {
+        name: _optional_float(ttc.get(name)) for name in ("min_ttc_s", "min_ttc_t_s")
+    }
+    for threshold, seconds in ttc.get("time_below_ttc_s", {}).items():
+        out[f"time_below_{threshold}s"] = float(seconds)
+    return out
+
+
+def _hazard(hazard: dict) -> dict[str, str | bool | float | None]:
+    if not hazard:
+        return {}
+    return {
+        "npc_id": str(hazard["npc_id"]),
+        "trigger_mode": str(hazard["trigger_mode"]),
+        "fired": bool(hazard["fired"]),
+        "trigger_t_s": _optional_float(hazard.get("trigger_t_s")),
+    }
+
+
+def _seeds(descriptor: dict) -> dict[str, int | None]:
+    return {
+        key: None if descriptor.get(key) is None else int(descriptor[key])
+        for key in SEED_KEYS
+    }
+
+
+def _invalid_reason(progress: dict) -> str:
+    """Why an episode cannot be measured; empty when it can."""
+    if float(progress["route_length_m"]) <= 0.0:
+        return "zero_length_route"
+    return ""
+
+
+def _variant(requested: str, descriptor: dict, hazard: dict) -> str:
+    """The trigger mode the simulator ran, checked against the one requested."""
+    reported = str(descriptor.get("trigger_mode") or hazard.get("trigger_mode") or "")
+    if requested and reported and requested != reported:
+        raise ValueError(
+            f"Episode requested variant {requested!r} but the simulator ran {reported!r}"
+        )
+    return reported or requested
+
+
+def episode_record(info: dict, *, variant: str = "", **identity) -> EpisodeRecord:
+    """Record of one finished episode from its own (not vectorised) ``episode_info``.
+
+    ``identity`` holds what only the caller knows (run, seed, checkpoint, policy,
+    suite, scenario, split, episode index, terminated/truncated); everything
+    else is copied from the simulator's report. ``variant`` is the one the episode
+    list requested, if any.
+    """
+    metrics = _metrics(info)
+    outcome, progress = metrics["outcome"], metrics["progress"]
+    descriptor = info.get("scene_descriptor") or {}
+    hazard = _hazard(info.get("hazard") or {})
+    identity.setdefault("scene_key", str(descriptor.get("scene_key", "")))
+    return EpisodeRecord(
+        **identity,
+        family=str(descriptor.get("scene", "")),
+        profile=str(
+            descriptor.get("scene_profile_id")
+            or descriptor.get("difficulty_preset_id")
+            or ""
+        ),
+        variant=_variant(variant, descriptor, hazard),
+        termination=str(outcome["termination"]),
+        episode_return=float(info["return"]),
+        length=int(info["length"]),
+        route_length_m=float(progress["route_length_m"]),
+        route_completion=float(progress["route_completion"]),
+        route_progress_m=float(progress["route_progress_m"]),
+        distance_driven_m=float(progress["distance_driven_m"]),
+        distance_offroad_m=float(progress["distance_offroad_m"]),
+        duration_s=float(outcome["duration_s"]),
+        metrics_schema_version=int(metrics["metrics_schema_version"]),
+        infractions=_infraction_counts(metrics["infractions"]),
+        comfort={name: float(value) for name, value in metrics["comfort"].items()},
+        ttc=_ttc(metrics["ttc"]),
+        hazard=hazard,
+        seeds=_seeds(descriptor),
+        invalid_reason=_invalid_reason(progress),
+    )
 
 
 def evaluate(
@@ -83,33 +180,24 @@ def evaluate(
         done = np.asarray(terminated) | np.asarray(truncated)
         if not done.any():
             continue
-        summary = info["episode_info"]
         for slot in np.flatnonzero(done):
             item = playing[slot]
             if item is None:
                 continue
-            yield EpisodeRecord(
-                run_id=run_id,
+            yield episode_record(
+                _section(info, "episode_info", slot),
+                variant=item.variant,
                 episode=item.index,
+                suite=item.suite,
+                scenario=item.scenario,
+                split=item.split,
+                run_id=run_id,
                 seed=seed,
                 checkpoint_step=checkpoint_step,
                 policy_id=policy.policy_id,
                 policy_mode=policy.mode,
-                suite=item.suite,
-                scenario=item.scenario,
-                variant=item.variant,
-                split=item.split,
                 scene_key=scenes[slot],
-                termination=str(summary["termination"][slot]),
                 terminated=bool(terminated[slot]),
                 truncated=bool(truncated[slot]),
-                episode_return=float(summary["return"][slot]),
-                length=int(summary["length"][slot]),
-                route_length_m=float(_value(summary, "len_ego_route", slot, 0.0)),
-                route_completion=float(
-                    np.clip(_value(summary, "final_progress", slot, 0.0), 0.0, 1.0)
-                ),
-                infractions=_infractions(info, summary, slot),
-                comfort={k: float(_value(summary, k, slot, 0.0)) for k in COMFORT},
             )
         refill(done)

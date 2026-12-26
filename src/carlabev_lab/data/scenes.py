@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import stat
@@ -294,6 +295,24 @@ def route_signature_from_actors(actors: dict[str, Any]) -> str | None:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
 
 
+def ego_route_problem(actors: dict[str, Any]) -> str | None:
+    """Why a stored ego route cannot be driven and measured; None when it can."""
+    agent = actors.get("agent")
+    if not isinstance(agent, dict):
+        return "no ego agent"
+    rx, ry = agent.get("route_x"), agent.get("route_y")
+    if not isinstance(rx, list) or not isinstance(ry, list) or len(rx) != len(ry):
+        return "malformed ego route"
+    if len(rx) < 2:
+        return f"ego route has {len(rx)} point(s)"
+    length = sum(
+        math.dist((rx[i], ry[i]), (rx[i + 1], ry[i + 1])) for i in range(len(rx) - 1)
+    )
+    if length <= 0.0:
+        return "zero-length ego route"
+    return None
+
+
 def start_goal_from_actors(actors: dict[str, Any]) -> str | None:
     agent = actors.get("agent")
     if not isinstance(agent, dict):
@@ -399,6 +418,9 @@ def verify_library(
                     )
 
                 actors = json.loads(row["actors_json"])
+                problem = ego_route_problem(actors)
+                if problem:
+                    errors.append(f"Invalid scene {key} (split {split!r}): {problem}")
                 expected_npcs = actors.get("npc_uids")
                 if isinstance(expected_npcs, list):
                     actual_npcs = int(
