@@ -373,6 +373,25 @@ def test_frame_scores_match_record_scores():
         assert ds == pytest.approx(expected.score)
 
 
+def rliable_reference(score_dict, func, *, reps):
+    """rliable's own estimates. Its stratified bootstrap draws from NumPy's global
+    RNG and ignores random_state, so the global RNG is seeded for the call."""
+    import warnings
+
+    from rliable import library
+
+    state = np.random.get_state()
+    np.random.seed(0)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            return library.get_interval_estimates(
+                score_dict, func, reps=reps, random_state=np.random.RandomState(0)
+            )
+    finally:
+        np.random.set_state(state)
+
+
 def runs_of(group, family, variant, wins_per_seed, *, collisions=None):
     """10 episodes per seed; `wins` succeed, the rest collide with a vehicle."""
     rows = []
@@ -532,3 +551,52 @@ def test_intervals_depend_only_on_the_bootstrap_seed():
     np.random.seed(7)
     summarise(frame, reps=50, seed=3)
     assert np.random.random() == expected  # the caller's state is restored
+
+
+@pytest.mark.unit
+def test_probability_of_improvement_matches_rliable():
+    from carlabev_lab.metrics.aggregate import _improvement, _improvement_interval
+
+    rng = np.random.default_rng(1)
+    x = rng.integers(0, 11, size=(5, 3)) / 10  # ties included
+    y = rng.integers(0, 11, size=(4, 3)) / 10
+    assert _improvement(x, y) == pytest.approx(
+        rliable_metrics.probability_of_improvement(x, y)
+    )
+    identical = np.array([[0.1, 0.2], [0.3, 0.4]])
+    assert _improvement(identical, identical) == 0.5
+
+    ours = _improvement_interval(x, y, reps=5000, seed=0)
+    _, reference = rliable_reference(
+        {"p": (x, y)}, rliable_metrics.probability_of_improvement, reps=5000
+    )
+    assert ours == pytest.approx(tuple(np.ravel(reference["p"])), abs=0.03)
+    assert ours == _improvement_interval(x, y, reps=5000, seed=0)
+
+
+@pytest.mark.unit
+def test_iqm_and_mean_intervals_match_rliable():
+    from carlabev_lab.metrics.aggregate import _stats
+
+    rng = np.random.default_rng(2)
+    matrix = rng.uniform(size=(10, 6))
+    ours = _stats(matrix, reps=5000, seed=0)
+    points, intervals = rliable_reference(
+        {"m": matrix}, lambda x: np.array([rliable_metrics.aggregate_iqm(x)]), reps=5000
+    )
+    assert ours["iqm"] == pytest.approx(points["m"][0])
+    assert (ours["ci_low"], ours["ci_high"]) == pytest.approx(
+        (intervals["m"][0, 0], intervals["m"][1, 0]), abs=0.02
+    )
+
+    column = matrix[:, [0]] - matrix[:, [1]]
+    ours = _stats(column, reps=5000, seed=0, aggregate="mean")
+    points, intervals = rliable_reference(
+        {"m": column},
+        lambda x: np.array([rliable_metrics.aggregate_mean(x)]),
+        reps=5000,
+    )
+    assert ours["iqm"] == pytest.approx(points["m"][0])
+    assert (ours["ci_low"], ours["ci_high"]) == pytest.approx(
+        (intervals["m"][0, 0], intervals["m"][1, 0]), abs=0.03
+    )

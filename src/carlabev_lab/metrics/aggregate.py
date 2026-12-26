@@ -1,4 +1,9 @@
-"""Episode metrics, per run values, then statistics across seeds (rliable).
+"""Episode metrics, per run values, then statistics across seeds.
+
+Statistics follow rliable (Agarwal et al., 2021): IQM with stratified bootstrap
+percentile intervals and probability of improvement. They are computed here
+with vectorised NumPy and a seeded generator; tests check them against
+``rliable==1.2.0``.
 
 Metric set (ADR 0004, ADR 0014):
 
@@ -19,13 +24,11 @@ Invalid episodes (``invalid_reason`` set by the evaluator) are left out of every
 metric and counted.
 """
 
-import warnings
 from collections.abc import Sequence
-from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
-from rliable import library, metrics
+import scipy.stats
 
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1, ComfortTable
@@ -66,35 +69,35 @@ REQUIRED_COLUMNS = (
 )
 
 
-@contextmanager
-def _global_numpy_seed(seed: int):
-    """Seed NumPy's global RNG for the block, then restore the caller's state."""
-    state = np.random.get_state()
-    np.random.seed(seed)
-    try:
-        yield
-    finally:
-        np.random.set_state(state)
+def _resample(matrix: np.ndarray, reps: int, rng: np.random.Generator):
+    """Bootstrap draws of ``matrix`` (runs x strata), runs resampled per stratum.
+
+    The scheme of rliable's stratified bootstrap; yields chunks of draws with
+    shape (count, runs, strata).
+    """
+    for start in range(0, reps, 1000):
+        count = min(1000, reps - start)
+        index = rng.integers(matrix.shape[0], size=(count, *matrix.shape))
+        yield np.take_along_axis(np.broadcast_to(matrix, index.shape), index, axis=1)
 
 
-def _interval_estimates(score_dict, func, *, reps: int, seed: int):
-    # rliable 1.2.0's StratifiedBootstrap draws its resampling indices from
-    # NumPy's global RNG and ignores `random_state`, so the global RNG is seeded
-    # here to make intervals deterministic. `random_state` is still passed for
-    # the parts that use it; arch warns that it is deprecated.
-    with _global_numpy_seed(seed), warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"random_state is deprecated",
-            category=FutureWarning,
-            module=r"arch\.bootstrap",
-        )
-        return library.get_interval_estimates(
-            score_dict,
-            func,
-            reps=reps,
-            random_state=np.random.RandomState(seed),
-        )
+def _iqm(scores: np.ndarray) -> np.ndarray:
+    """Interquartile mean over the last two axes (rliable's aggregate_iqm)."""
+    flat = scores.reshape(*scores.shape[:-2], -1)
+    return scipy.stats.trim_mean(flat, proportiontocut=0.25, axis=-1)
+
+
+def _mean(scores: np.ndarray) -> np.ndarray:
+    return scores.mean(axis=(-2, -1))
+
+
+AGGREGATES = {"iqm": _iqm, "mean": _mean}
+
+
+def _percentile_interval(draws: np.ndarray, size: float = 0.95) -> tuple[float, float]:
+    tail = (1.0 - size) / 2 * 100
+    low, high = np.percentile(draws, [tail, 100 - tail])
+    return float(low), float(high)
 
 
 def summarize_eval_records(
@@ -249,19 +252,22 @@ def _matrix(runs: pd.DataFrame, metric: str) -> np.ndarray:
     return matrix.to_numpy(dtype=float)
 
 
-def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate=None) -> dict:
+def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") -> dict:
     """Mean ± std of per-seed means, and a stratified bootstrap estimate with CI.
 
-    ``aggregate`` defaults to the IQM. NaN anywhere gives NaN statistics.
+    ``aggregate`` is ``"iqm"`` (default) or ``"mean"``; the interval is the 95%
+    percentile interval of the aggregate over ``reps`` stratified bootstrap
+    draws from a generator seeded with ``seed``. NaN anywhere gives NaN
+    statistics.
     """
-    aggregate = aggregate or metrics.aggregate_iqm
+    function = AGGREGATES[aggregate]
     per_seed = matrix.mean(axis=1)
     point = low = high = float("nan")
     if not np.isnan(matrix).any():
-        points, intervals = _interval_estimates(
-            {"m": matrix}, lambda x: np.array([aggregate(x)]), reps=reps, seed=seed
-        )
-        point, low, high = points["m"][0], intervals["m"][0, 0], intervals["m"][1, 0]
+        rng = np.random.default_rng(seed)
+        draws = np.concatenate([function(d) for d in _resample(matrix, reps, rng)])
+        point = float(function(matrix))
+        low, high = _percentile_interval(draws)
     return {
         "seeds": len(per_seed),
         "mean": per_seed.mean(),
@@ -397,7 +403,7 @@ def variant_differences(
                         difference,
                         reps=reps,
                         seed=seed,
-                        aggregate=metrics.aggregate_mean,
+                        aggregate="mean",
                     )
                     | {"difference": f"{a} - {b}"}
                     | _versions(metric)
@@ -405,14 +411,38 @@ def variant_differences(
             all_families = np.hstack(differences)
             rows.append(
                 {"group": group, "family": FAMILY_MEAN, "metric": metric}
-                | _stats(
-                    all_families, reps=reps, seed=seed, aggregate=metrics.aggregate_mean
-                )
+                | _stats(all_families, reps=reps, seed=seed, aggregate="mean")
                 | {"difference": f"{a} - {b}"}
                 | _versions(metric)
             )
     table = pd.DataFrame(rows).rename(columns={"iqm": "estimate"})
     return table
+
+
+def _improvement(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """P(X > Y) + 0.5 P(X = Y) over all run pairs, averaged over strata.
+
+    ``x`` is (..., runs_x, tasks) and ``y`` is (..., runs_y, tasks). This is
+    rliable's probability of improvement (Mann-Whitney U / (m n) per task).
+    """
+    left, right = x[..., :, None, :], y[..., None, :, :]
+    pairs = (left > right) + 0.5 * (left == right)
+    return pairs.mean(axis=(-3, -2)).mean(axis=-1)
+
+
+def _improvement_interval(
+    x: np.ndarray, y: np.ndarray, *, reps: int, seed: int
+) -> tuple[float, float]:
+    """Percentile CI, resampling X's and Y's runs independently per stratum.
+
+    The scheme of rliable's StratifiedIndependentBootstrap.
+    """
+    rng = np.random.default_rng(seed)
+    draws = [
+        _improvement(xs, ys)
+        for xs, ys in zip(_resample(x, reps, rng), _resample(y, reps, rng), strict=True)
+    ]
+    return _percentile_interval(np.concatenate(draws))
 
 
 def probability_of_improvement(
@@ -432,14 +462,10 @@ def probability_of_improvement(
     """
     sign = 1.0 if higher_is_better(metric) else -1.0
     runs = per_run(episodes, task_key)
-    pair = tuple(sign * _matrix(runs[runs["group"] == g], metric) for g in (a, b))
-    if any(np.isnan(m).any() for m in pair):
+    x, y = (sign * _matrix(runs[runs["group"] == g], metric) for g in (a, b))
+    if x.shape[1] != y.shape[1]:
+        raise ValueError(f"{a!r} and {b!r} need results on the same strata")
+    if np.isnan(x).any() or np.isnan(y).any():
         return float("nan"), float("nan"), float("nan")
-    points, intervals = _interval_estimates(
-        {"pair": pair},
-        metrics.probability_of_improvement,
-        reps=reps,
-        seed=seed,
-    )
-    low, high = np.asarray(intervals["pair"]).ravel()
-    return float(points["pair"]), float(low), float(high)
+    low, high = _improvement_interval(x, y, reps=reps, seed=seed)
+    return float(_improvement(x, y)), low, high
