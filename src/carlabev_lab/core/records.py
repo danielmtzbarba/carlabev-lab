@@ -40,3 +40,6 @@ class EpisodeRecord:
     hazard: dict[str, str | bool | float | None] = field(default_factory=dict)
     # Component seeds from the scene descriptor (scene, route, traffic, variation).
     seeds: dict[str, int | None] = field(default_factory=dict)
+    # Empty for a valid episode. Invalid episodes are exported but left out of
+    # every metric, and counted in reports.
+    invalid_reason: str = ""

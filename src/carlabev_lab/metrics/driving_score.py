@@ -4,8 +4,10 @@ Definition (ADR 0014):
 
 - Route completion ``RC = max(0, (route_progress_m - distance_offroad_m) / route_length_m)``,
   from the simulator's ``metrics.progress``. Distance driven off the road does not
-  count as progress. With a zero-length route nothing can be deducted, so the
-  simulator's own ``route_completion`` is used.
+  count as progress, so only an episode that completes its route without leaving
+  the road has ``RC = 1``. A zero-length route cannot be measured: the evaluator
+  marks such episodes invalid and reports leave them out, and scoring one here
+  is an error.
 - Penalty: the product over infractions of ``coefficient ** count``.
 - ``DS = RC * penalty``.
 
@@ -65,15 +67,13 @@ class DrivingScore:
 
 
 def route_completion(
-    *,
-    route_length_m: float,
-    route_progress_m: float,
-    distance_offroad_m: float,
-    reported: float,
+    *, route_length_m: float, route_progress_m: float, distance_offroad_m: float
 ) -> float:
     """Route completion with distance driven off the road deducted."""
     if route_length_m <= 0.0:
-        return reported
+        raise ValueError(
+            "Zero-length route: the episode is invalid and must be left out"
+        )
     return max(0.0, (route_progress_m - distance_offroad_m) / route_length_m)
 
 
@@ -82,7 +82,6 @@ def driving_score(
     route_length_m: float,
     route_progress_m: float,
     distance_offroad_m: float,
-    reported_completion: float,
     infractions: Mapping[str, int],
     table: InfractionTable = PENALTIES_V1,
 ) -> DrivingScore:
@@ -90,7 +89,6 @@ def driving_score(
         route_length_m=route_length_m,
         route_progress_m=route_progress_m,
         distance_offroad_m=distance_offroad_m,
-        reported=reported_completion,
     )
     penalty = table.penalty(infractions)
     return DrivingScore(completion, penalty, completion * penalty)
@@ -103,7 +101,6 @@ def score_record(
         route_length_m=record.route_length_m,
         route_progress_m=record.route_progress_m,
         distance_offroad_m=record.distance_offroad_m,
-        reported_completion=record.route_completion,
         infractions=record.infractions,
         table=table,
     )

@@ -83,6 +83,13 @@ def _seeds(descriptor: dict) -> dict[str, int | None]:
     }
 
 
+def _invalid_reason(progress: dict) -> str:
+    """Why an episode cannot be measured; empty when it can."""
+    if float(progress["route_length_m"]) <= 0.0:
+        return "zero_length_route"
+    return ""
+
+
 def _record(item: Episode, summary: dict, slot: int, **identity) -> EpisodeRecord:
     metrics = _metrics(summary, slot)
     outcome, progress = metrics["outcome"], metrics["progress"]
@@ -109,6 +116,7 @@ def _record(item: Episode, summary: dict, slot: int, **identity) -> EpisodeRecor
         ttc=_ttc(metrics["ttc"]),
         hazard=hazard,
         seeds=_seeds(_section(summary, "scene_descriptor", slot)),
+        invalid_reason=_invalid_reason(progress),
     )
 
 

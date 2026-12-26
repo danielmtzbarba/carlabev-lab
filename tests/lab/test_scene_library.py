@@ -30,6 +30,7 @@ from carlabev_lab.config.spec import (
     SceneLibrarySpec,
 )
 from carlabev_lab.data.scenes import (
+    ego_route_problem,
     ShardConflictError,
     merge_shards,
     verify_library,
@@ -128,6 +129,23 @@ def _make_run_spec(
         ),
         tags=tags or [],
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("agent", "problem"),
+    [
+        ({"route_x": [0.0, 3.0, 3.0], "route_y": [0.0, 4.0, 8.0]}, None),
+        (None, "no ego agent"),
+        ({"route_x": [1.0, 2.0], "route_y": [1.0]}, "malformed ego route"),
+        ({"route_x": [1.0], "route_y": [1.0]}, "ego route has 1 point(s)"),
+        ({"route_x": [], "route_y": []}, "ego route has 0 point(s)"),
+        ({"route_x": [5.0, 5.0], "route_y": [2.0, 2.0]}, "zero-length ego route"),
+    ],
+)
+def test_ego_route_problem(agent, problem):
+    actors = {} if agent is None else {"agent": agent}
+    assert ego_route_problem(actors) == problem
 
 
 @pytest.mark.unit
@@ -321,6 +339,28 @@ def test_build_verify_strict_runtime_hits_and_freeze(tmp_path):
     assert prov["files"]["scene_library"] == manifest.library_sha256
     assert prov["files"]["manifest:train"] is not None
     assert prov["files"]["manifest:eval"] is not None
+
+    # A scene whose stored ego route cannot be measured fails verify and freeze.
+    broken_db = tmp_path / "broken.db"
+    broken_db.write_bytes(db_path.read_bytes())
+    broken_key = manifest.splits["eval"][0].scene_key
+    with sqlite3.connect(broken_db) as conn:
+        (actors_json,) = conn.execute(
+            "SELECT actors_json FROM scenes WHERE scene_key = ?", (broken_key,)
+        ).fetchone()
+        actors = json.loads(actors_json)
+        x, y = actors["agent"]["route_x"][0], actors["agent"]["route_y"][0]
+        actors["agent"]["route_x"], actors["agent"]["route_y"] = [x, x], [y, y]
+        conn.execute(
+            "UPDATE scenes SET actors_json = ? WHERE scene_key = ?",
+            (json.dumps(actors), broken_key),
+        )
+        conn.commit()
+    report = verify_library(broken_db, manifest_path, check_hash=False)
+    assert not report.ok
+    assert f"Invalid scene {broken_key} (split 'eval'): zero-length ego route" in (
+        report.errors
+    )
 
     # Freeze locks both files read-only; strict replay still works afterwards.
     scene_cli.freeze(["--library", str(db_path)])

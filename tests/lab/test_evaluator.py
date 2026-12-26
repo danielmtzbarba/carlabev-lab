@@ -13,7 +13,9 @@ from carlabev_lab.evaluation.evaluator import evaluate
 from carlabev_lab.evaluation.storage import read_episodes, write_episodes
 
 
-def metrics(termination="success", infractions=(), min_ttc_s=None, version=1):
+def metrics(
+    termination="success", infractions=(), min_ttc_s=None, version=1, length=80.0
+):
     ttc = {"time_below_ttc_s": {"1.0": 0.2, "2.0": 0.9}}
     if min_ttc_s is not None:
         # The simulator leaves keys out instead of reporting None.
@@ -26,7 +28,7 @@ def metrics(termination="success", infractions=(), min_ttc_s=None, version=1):
             "duration_s": 12.5,
         },
         "progress": {
-            "route_length_m": 80.0,
+            "route_length_m": length,
             "route_progress_m": 60.0,
             "route_completion": 0.75,
             "distance_driven_m": 64.0,
@@ -197,6 +199,18 @@ def test_records_copy_simulator_metrics():
     assert second.variant == "non_reactive"
 
     assert third.termination == "max_actions" and third.truncated
+
+
+@pytest.mark.unit
+def test_zero_length_route_is_marked_invalid_and_evaluation_continues():
+    first, second = run(
+        [
+            episode(0, script(2, metrics(length=0.0))),
+            episode(1, script(3, metrics())),
+        ]
+    )
+    assert first.invalid_reason == "zero_length_route"
+    assert second.invalid_reason == ""
 
 
 @pytest.mark.unit

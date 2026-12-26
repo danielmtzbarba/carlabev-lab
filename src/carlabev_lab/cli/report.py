@@ -4,7 +4,11 @@ from pathlib import Path
 import pandas as pd
 
 from carlabev_lab.evaluation.storage import read_episodes
-from carlabev_lab.metrics.aggregate import probability_of_improvement, summarise
+from carlabev_lab.metrics.aggregate import (
+    invalid_mask,
+    probability_of_improvement,
+    summarise,
+)
 
 
 def load_episodes(runs: Path, name: str) -> pd.DataFrame:
@@ -32,6 +36,10 @@ def aggregate(argv: list[str]) -> None:
     )
     args = parser.parse_args(argv)
     episodes = load_episodes(args.runs, args.name)
+    invalid = episodes[invalid_mask(episodes)]
+    if len(invalid):
+        reasons = invalid["invalid_reason"].value_counts().to_dict()
+        print(f"Warning: {len(invalid)} invalid episode(s) left out: {reasons}")
     table = summarise(episodes, reps=args.reps)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     table.to_csv(args.out, index=False)

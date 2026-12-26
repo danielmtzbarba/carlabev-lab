@@ -2,7 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from carlabev_lab.metrics.aggregate import probability_of_improvement, summarise
+from carlabev_lab.metrics.aggregate import (
+    probability_of_improvement,
+    summarise,
+    summarize_eval_records,
+)
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.metrics.driving_score import (
     PENALTIES_V1,
@@ -12,12 +16,11 @@ from carlabev_lab.metrics.driving_score import (
 )
 
 
-def score(infractions=None, *, length=100.0, progress=80.0, offroad=0.0, reported=0.8):
+def score(infractions=None, *, length=100.0, progress=80.0, offroad=0.0):
     return driving_score(
         route_length_m=length,
         route_progress_m=progress,
         distance_offroad_m=offroad,
-        reported_completion=reported,
         infractions=infractions or {},
     )
 
@@ -43,21 +46,27 @@ def test_leaderboard_penalties(infractions, penalty):
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("length", "progress", "offroad", "reported", "expected"),
+    ("progress", "offroad", "expected"),
     [
-        (100.0, 100.0, 0.0, 1.0, 1.0),  # success on the road
-        (100.0, 100.0, 20.0, 1.0, 0.8),  # success with 20 m off the road
-        (100.0, 40.0, 10.0, 0.4, 0.3),
-        (100.0, 5.0, 30.0, 0.05, 0.0),  # never below zero
-        (0.0, 0.0, 3.0, 1.0, 1.0),  # zero-length route: the simulator's value
+        (100.0, 0.0, 1.0),  # perfect episode: the only way to reach 1
+        (100.0, 20.0, 0.8),  # success with 20 m off the road
+        (40.0, 10.0, 0.3),
+        (5.0, 30.0, 0.0),  # never below zero
     ],
 )
 def test_offroad_distance_is_deducted_from_route_completion(
-    length, progress, offroad, reported, expected
+    progress, offroad, expected
 ):
-    kwargs = dict(route_length_m=length, route_progress_m=progress)
-    rc = route_completion(**kwargs, distance_offroad_m=offroad, reported=reported)
+    rc = route_completion(
+        route_length_m=100.0, route_progress_m=progress, distance_offroad_m=offroad
+    )
     assert rc == pytest.approx(expected)
+
+
+@pytest.mark.unit
+def test_zero_length_route_cannot_be_scored():
+    with pytest.raises(ValueError, match="Zero-length route"):
+        score(length=0.0, progress=0.0)
 
 
 @pytest.mark.unit
@@ -129,6 +138,54 @@ def test_summary_across_seeds():
     assert table.loc[("b", "driving_score")]["mean"] == pytest.approx(0.2 + 0.8 * 0.6)
     assert probability_of_improvement(frame, "a", "b", reps=200)[0] == 1.0
     assert set(table["driving_score_table"]) == {"penalties_v1"}
+
+
+@pytest.mark.unit
+def test_invalid_episodes_are_left_out_and_counted():
+    rows = episodes("a", [8, 9, 10])
+    rows[0] |= {"invalid_reason": "zero_length_route", "route_length_m": 0.0}
+    rows[0]["termination"] = "collision"  # would lower seed 0 if it were counted
+    for row in rows[1:]:
+        row["invalid_reason"] = ""
+    table = summarise(pd.DataFrame(rows), reps=50).set_index("metric")
+
+    assert table.loc["success", "mean"] == pytest.approx(np.mean([7 / 9, 0.9, 1.0]))
+    assert set(table["invalid_episodes"]) == {1}
+
+
+@pytest.mark.unit
+def test_live_summary_counts_invalid_and_survives_an_all_invalid_batch():
+    base = dict(
+        run_id="r",
+        episode=0,
+        seed=0,
+        checkpoint_step=0,
+        policy_id="p",
+        policy_mode="deterministic",
+        suite="s",
+        scenario="a",
+        variant="",
+        split="eval",
+        scene_key="k",
+        termination="success",
+        terminated=True,
+        truncated=False,
+        episode_return=1.0,
+        length=5,
+        route_length_m=100.0,
+        route_completion=1.0,
+        route_progress_m=100.0,
+    )
+    bad = EpisodeRecord(
+        **base | {"route_length_m": 0.0, "invalid_reason": "zero_length_route"}
+    )
+    stats = summarize_eval_records([EpisodeRecord(**base), bad])
+    assert stats["eval/invalid"] == 1.0
+    assert stats["eval/success"] == 1.0 and stats["eval/driving_score"] == 1.0
+
+    stats = summarize_eval_records([bad])
+    assert stats["eval/invalid"] == 1.0
+    assert np.isnan(stats["eval/success"]) and np.isnan(stats["eval/driving_score"])
 
 
 @pytest.mark.unit
