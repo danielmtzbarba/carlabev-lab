@@ -187,3 +187,14 @@ def test_bad_arguments_are_reported(runs):
         report.aggregate(["--external", "no-group.jsonl"])
     with pytest.raises(SystemExit, match="no such file"):
         report.aggregate(["--external", "g=missing.jsonl"])
+
+
+@pytest.mark.unit
+def test_external_accepts_absolute_glob_patterns(runs, tmp_path):
+    runs(["non_reactive"])
+    folder = tmp_path / "carla"
+    folder.mkdir()
+    external_file(folder / "a.jsonl")
+    external_file(folder / "b.jsonl")
+    frame = report.load_external([f"carla/p={folder}/*.jsonl"])
+    assert len(frame) == 16 and set(frame["group"]) == {"carla/p"}

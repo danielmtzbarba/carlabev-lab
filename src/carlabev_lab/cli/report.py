@@ -1,6 +1,7 @@
 """`drl report aggregate` and `drl report tables`: statistics across seeds."""
 
 import argparse
+import glob
 import math
 import time
 from pathlib import Path
@@ -54,11 +55,8 @@ def load_external(specs: list[str]) -> pd.DataFrame:
         group, sep, pattern = spec.partition("=")
         if not sep or not group or not pattern:
             raise SystemExit(f"--external needs GROUP=PATH, got {spec!r}")
-        paths = (
-            sorted(Path().glob(pattern))
-            if any(c in pattern for c in "*?[")
-            else [Path(pattern)]
-        )
+        # glob.glob, unlike Path.glob, accepts absolute patterns.
+        paths = [Path(match) for match in sorted(glob.glob(pattern))]
         paths = [path for path in paths if path.is_file()]
         if not paths:
             raise SystemExit(f"--external {spec!r}: no such file")
