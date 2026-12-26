@@ -6,6 +6,7 @@ from pathlib import Path
 
 import gymnasium as gym
 import numpy as np
+import pandas as pd
 import pytest
 
 from carlabev_lab.envs.slots import SlotOptions
@@ -452,3 +453,26 @@ def test_both_trigger_modes_flow_through_records_and_paired_differences(
     frame = episodes_frame(records).assign(group="idle")
     table = variant_differences(frame, metric_names=["route_completion"], reps=100)
     assert set(table["family"]) == {"jaywalk", "lead_brake", "mean"}
+
+
+@pytest.mark.unit
+def test_csv_and_parquet_agree_on_missing_values(tmp_path):
+    records = run(
+        [
+            episode(0, script(2, metrics(), hazard=HAZARD)),
+            episode(1, script(3, metrics("collision", ["collision_vehicle"], 0.4))),
+        ]
+    )
+    frames = []
+    for name in ("eval.parquet", "eval.csv"):
+        write_episodes(tmp_path / name, records)
+        frames.append(read_episodes(tmp_path / name))
+    parquet, csv = frames
+
+    # Episode 1 has no hazard: empty, not 0 (which would read as "did not fire").
+    for frame in frames:
+        assert pd.isna(frame.loc[1, "hazard/fired"])
+        assert pd.isna(frame.loc[1, "hazard/trigger_mode"])
+        assert pd.isna(frame.loc[0, "ttc/min_ttc_s"])
+        assert frame["infraction/collision_vehicle"].tolist() == [0, 1]
+    assert list(parquet.columns) == list(csv.columns)

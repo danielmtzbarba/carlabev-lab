@@ -1,4 +1,3 @@
-import csv
 import os
 from collections.abc import Iterable
 from dataclasses import asdict
@@ -36,26 +35,20 @@ def episodes_frame(records: Iterable[EpisodeRecord]) -> pd.DataFrame:
 
 
 def write_episodes(path: Path, records: Iterable[EpisodeRecord]) -> int:
-    rows = sorted(map(flatten, records), key=lambda r: (r["suite"], r["episode"]))
+    """Atomic write as Parquet, or CSV for any other suffix.
+
+    Infraction counts missing from a record are 0; any other missing value
+    (e.g. no hazard on a navigation episode) stays empty in both formats.
+    """
+    frame = episodes_frame(records)
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f"{path.name}.tmp")
     if path.suffix == ".parquet":
-        columns = list(dict.fromkeys(key for row in rows for key in row))
-        frame = pd.DataFrame(rows, columns=columns)
-        for col in frame.columns:
-            if col.startswith("infraction/"):
-                frame[col] = frame[col].fillna(0).astype("int64")
         frame.to_parquet(partial, index=False, engine="pyarrow")
-        os.replace(partial, path)
-        return len(rows)
-
-    columns = list(dict.fromkeys(key for row in rows for key in row))
-    with partial.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, columns, restval=0)
-        writer.writeheader()
-        writer.writerows(rows)
+    else:
+        frame.to_csv(partial, index=False)
     os.replace(partial, path)
-    return len(rows)
+    return len(frame)
 
 
 def read_episodes(path: Path) -> pd.DataFrame:
