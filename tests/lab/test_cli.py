@@ -84,3 +84,25 @@ def test_eval_library_override_updates_db_and_manifest(tmp_path):
     assert updated.eval.protocols[0].params["manifest"] == str(
         tmp_path.resolve() / "validation_nav.manifest.json"
     )
+
+
+@pytest.mark.unit
+def test_train_takes_seeds_from_the_study_namespace(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.chdir(tmp_path)
+    studies = tmp_path / "studies"
+    studies.mkdir()
+    source = ROOT / "configs" / "studies" / "navigation_difficulty.yaml"
+    document = yaml.safe_load(source.read_text())
+    (studies / "claims.yaml").write_text(yaml.safe_dump(document))
+    document["study_id"] = "ablation"
+    document["base"]["seed_namespace"] = "tuning"
+    (studies / "ablation.yaml").write_text(yaml.safe_dump(document))
+    common = ["exp_3", "--studies", str(studies), "--device", "cpu"]
+
+    with pytest.raises(ValueError, match="tuning seeds are 10000-19999, got 0"):
+        train.main(["ablation", *common, "--seed", "0"])
+    with pytest.raises(ValueError, match="train seeds are 0-9999, got 10000"):
+        train.main(["navigation_difficulty", *common, "--seed", "10000"])
+    assert not (tmp_path / "runs").exists()  # rejected before any run folder

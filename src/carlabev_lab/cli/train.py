@@ -60,11 +60,12 @@ def parse(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> None:
     args = parse(argv)
-    validate_seed(args.seed, "train")
     spec = load_studies(args.studies)[args.study][args.experiment]
     if args.name:
         spec = spec.model_copy(update={"experiment": f"{spec.experiment}-{args.name}"})
     spec = override(spec, args.set)
+    # Checked before anything is created: the study fixes the seed range.
+    validate_seed(args.seed, spec.seed_namespace)
     run = RunDirectory.for_run(args.runs, spec, args.seed)
     num_envs = args.num_envs
 
