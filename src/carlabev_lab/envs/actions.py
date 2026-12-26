@@ -1,0 +1,98 @@
+"""Action spaces built on top of the simulator's action profiles.
+
+Use them through `env.wrappers` in a study, e.g.
+
+    wrappers:
+      - target: carlabev_lab.envs.actions:DiscreteSubset
+        params: {subset: discrete30_sub16_v1}
+
+Both wrappers check the simulator's configured action profile when they are
+built, so a study cannot pair them with the wrong base profile.
+"""
+
+import gymnasium as gym
+import numpy as np
+from CarlaBEV.config.action_profiles import get_action_profile_spec
+
+# (gas, steer, brake) entries of `discrete30_v1`. Each subset keeps braking,
+# straight driving at every throttle level and the sharpest low-speed turns, so
+# only the number of actions differs from the full profile.
+DISCRETE_SUBSETS: dict[str, tuple[tuple[float, float, float], ...]] = {
+    "discrete30_sub16_v1": (
+        (0.0, 0.0, 1.0),
+        *((0.7, steer, 0.0) for steer in (-0.5, -0.2, 0.0, 0.2, 0.5)),
+        *((0.3, steer, 0.0) for steer in (-0.7, -0.3, 0.0, 0.3, 0.7)),
+        *((0.0, steer, 0.0) for steer in (-1.0, -0.3, 0.0, 0.3, 1.0)),
+    ),
+    "discrete30_sub10_v1": (
+        (0.0, 0.0, 1.0),
+        *((0.7, steer, 0.0) for steer in (-0.2, 0.0, 0.2)),
+        *((0.3, steer, 0.0) for steer in (-0.5, 0.0, 0.5)),
+        *((0.0, steer, 0.0) for steer in (-1.0, 0.0, 1.0)),
+    ),
+}
+SUBSET_BASE_PROFILE = "discrete30_v1"
+CONTINUOUS_BASE_PROFILE = "continuous_gsb_v1"
+
+
+def _profile_id(env: gym.Env) -> str:
+    return str(env.unwrapped.cfg.action_profile_id)
+
+
+def subset_indices(subset: str) -> list[int]:
+    """Indices of ``subset``'s actions in the base profile's action table."""
+    if subset not in DISCRETE_SUBSETS:
+        raise ValueError(
+            f"Unknown subset {subset!r}; known: {sorted(DISCRETE_SUBSETS)}"
+        )
+    table = [
+        tuple(round(float(v), 6) for v in action)
+        for action in get_action_profile_spec(SUBSET_BASE_PROFILE).discrete_actions
+    ]
+    indices = []
+    for action in DISCRETE_SUBSETS[subset]:
+        key = tuple(round(v, 6) for v in action)
+        if key not in table:
+            raise ValueError(f"{subset}: {action} is not in {SUBSET_BASE_PROFILE}")
+        indices.append(table.index(key))
+    return indices
+
+
+class DiscreteSubset(gym.ActionWrapper):
+    """A named subset of `discrete30_v1`; action ``i`` plays the subset's ``i``-th entry."""
+
+    def __init__(self, env: gym.Env, subset: str):
+        super().__init__(env)
+        if _profile_id(env) != SUBSET_BASE_PROFILE:
+            raise ValueError(
+                f"{subset} needs action_profile_id={SUBSET_BASE_PROFILE!r}, "
+                f"got {_profile_id(env)!r}"
+            )
+        self.subset = subset
+        self.indices = np.asarray(subset_indices(subset), dtype=np.int64)
+        self.action_space = gym.spaces.Discrete(len(self.indices))
+
+    def action(self, action):
+        return int(self.indices[int(action)])
+
+
+class Continuous2D(gym.ActionWrapper):
+    """Steering and combined acceleration in [-1, 1] (as in CaRL and Roach).
+
+    Positive acceleration is throttle, negative is brake: ``(steer, a)`` plays
+    ``(gas=max(a, 0), steer, brake=max(-a, 0))`` on `continuous_gsb_v1`.
+    """
+
+    def __init__(self, env: gym.Env):
+        super().__init__(env)
+        if _profile_id(env) != CONTINUOUS_BASE_PROFILE:
+            raise ValueError(
+                f"Continuous2D needs action_profile_id={CONTINUOUS_BASE_PROFILE!r}, "
+                f"got {_profile_id(env)!r}"
+            )
+        self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
+
+    def action(self, action):
+        steer, acceleration = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
+        gas, brake = max(acceleration, 0.0), max(-acceleration, 0.0)
+        return np.asarray([gas, steer, brake], dtype=np.float32)
