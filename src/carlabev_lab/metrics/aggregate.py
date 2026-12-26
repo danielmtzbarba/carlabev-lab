@@ -366,15 +366,18 @@ def family_table(
 ) -> pd.DataFrame:
     """One row per group, ``by`` value and metric, plus the unweighted family mean.
 
-    Per-family statistics are across seeds. The mean row averages the families
-    per seed (each family weighs the same), then across seeds; its IQM is
-    stratified over the families.
+    Per-row statistics are across seeds. The mean row weighs every value of the
+    first ``by`` column (the family) the same: per seed, the rows of each family
+    (e.g. its variants) are averaged first, then the families; its IQM is
+    stratified over the families. A family with two variants therefore counts
+    as much as one with a single row.
     """
     rows = []
     for group, runs in per_run(episodes, by).groupby("group"):
+        tasks = sorted(runs["task"].unique())
+        families = [task.split("/", 1)[0] for task in tasks]
         for metric in metric_names:
             matrix = _matrix(runs, metric)
-            tasks = sorted(runs["task"].unique())
             for index, task in enumerate(tasks):
                 stats = _stats(matrix[:, [index]], reps=reps, seed=seed)
                 rows.append(
@@ -382,7 +385,13 @@ def family_table(
                     | stats
                     | _versions(metric)
                 )
-            stats = _stats(matrix, reps=reps, seed=seed)
+            per_family = np.column_stack(
+                [
+                    matrix[:, [f == family for f in families]].mean(axis=1)
+                    for family in sorted(set(families))
+                ]
+            )
+            stats = _stats(per_family, reps=reps, seed=seed)
             rows.append(
                 {"group": group, "task": FAMILY_MEAN, "metric": metric}
                 | stats

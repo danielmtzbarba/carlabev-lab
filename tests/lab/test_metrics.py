@@ -650,3 +650,15 @@ def test_a_group_with_only_invalid_episodes_is_kept_and_counted():
     assert row["seeds"] == 0 and row["invalid_episodes"] == 10
     assert np.isnan(row["mean"]) and np.isnan(row["iqm"])
     assert table.loc[("a", "success"), "seeds"] == 2
+
+
+@pytest.mark.unit
+def test_family_mean_weighs_each_family_once():
+    # jaywalk has two variant rows (0.2 and 0.4 → 0.3), rdm one row (0.9).
+    frame = pd.DataFrame(
+        runs_of("g", "jaywalk", "reactive", [2, 2])
+        + runs_of("g", "jaywalk", "non_reactive", [4, 4])
+        + runs_of("g", "rdm", "", [9, 9])
+    )
+    rows = family_table(frame, metric_names=["success"], reps=50).set_index("task")
+    assert rows.loc["mean", "mean"] == pytest.approx((0.3 + 0.9) / 2)  # not 0.5

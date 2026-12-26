@@ -311,7 +311,7 @@ def tables(argv: list[str]) -> None:
         {
             "Sources": _sources(args),
             "Episodes": _overview(episodes),
-            "Rows": " × ".join(by) + "  +  unweighted mean",
+            "Rows": " × ".join(by) + "  +  mean (each family weighs the same)",
             "Variants": f"{args.a} − {args.b}, paired by seed",
             "Bootstrap": f"{args.reps:,} reps  |  seed {args.seed}  |  95% CI",
             "Tables": _tables_line(),
