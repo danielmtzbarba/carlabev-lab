@@ -17,6 +17,7 @@ from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1
 from carlabev_lab.metrics.driving_score import (
     PENALTIES_V1,
+    PENALTIES_V2,
     driving_score,
     route_completion,
     score_record,
@@ -41,7 +42,8 @@ def score(infractions=None, *, length=100.0, progress=80.0, offroad=0.0):
         ({"red_light": 1, "collision_vehicle": 1}, 0.7 * 0.6),
         ({"collision_layout": 1}, 0.65),
         ({"red_light": 2}, 0.7**2),
-        ({"offroad_termination": 1, "route_deviation": 1}, 1.0),
+        ({"offroad_termination": 1, "route_deviation": 1}, 0.7 * 0.7),
+        ({"route_deviation": 3}, 0.7**3),  # counted per event
     ],
 )
 def test_leaderboard_penalties(infractions, penalty):
@@ -78,7 +80,7 @@ def test_zero_length_route_cannot_be_scored():
 
 @pytest.mark.unit
 def test_unknown_infraction_is_an_error():
-    with pytest.raises(ValueError, match="Unmapped infractions for penalties_v1"):
+    with pytest.raises(ValueError, match="Unmapped infractions for penalties_v2"):
         score({"blocked": 1})
 
 
@@ -110,7 +112,7 @@ def test_record_is_scored_from_its_own_fields():
     result = score_record(record)
     assert result.route_completion == pytest.approx(0.45)
     assert result.score == pytest.approx(0.45 * 0.5)
-    assert PENALTIES_V1.version == "penalties_v1"
+    assert PENALTIES_V2.version == "penalties_v2"
 
 
 # Comfort extrema well inside every nuPlan threshold.
@@ -161,7 +163,7 @@ def test_summary_across_seeds():
     assert success["ci_low"] <= success["iqm"] <= success["ci_high"]
     assert table.loc[("b", "driving_score")]["mean"] == pytest.approx(0.2 + 0.8 * 0.6)
     assert probability_of_improvement(frame, "a", "b", reps=200)[0] == 1.0
-    assert set(table["driving_score_table"]) == {"penalties_v1"}
+    assert set(table["driving_score_table"]) == {"penalties_v2"}
 
 
 @pytest.mark.unit
@@ -729,3 +731,13 @@ def test_running_summary_equals_the_batch_summary_at_every_step():
     assert got["eval/invalid"] == 1.0
     assert got["eval/success"] == pytest.approx(1 / 3)
     assert got["eval/collisions_per_km"] == pytest.approx(1 / 0.165)
+
+
+@pytest.mark.unit
+def test_penalties_v1_stays_as_adr_0014_approved_it():
+    infractions = {"offroad_termination": 1, "route_deviation": 1}
+    assert PENALTIES_V1.penalty(infractions) == 1.0
+    assert PENALTIES_V2.penalty(infractions) == pytest.approx(0.49)
+    for name in ("collision_pedestrian", "collision_vehicle", "collision_layout"):
+        assert PENALTIES_V1.penalties[name] == PENALTIES_V2.penalties[name]
+    assert PENALTIES_V2.penalties["red_light"] == PENALTIES_V1.penalties["red_light"]

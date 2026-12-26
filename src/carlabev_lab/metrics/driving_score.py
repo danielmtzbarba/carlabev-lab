@@ -1,6 +1,7 @@
 """Driving Score, CARLA Leaderboard style: route completion times infraction penalties.
 
-Definition (ADR 0014):
+Definition (ADR 0014; coefficients for route deviation and sustained off-road
+added 2026-12-26 as ``penalties_v2``):
 
 - Route completion ``RC = max(0, (route_progress_m - distance_offroad_m) / route_length_m)``,
   from the simulator's ``metrics.progress``. Distance driven off the road does not
@@ -11,10 +12,20 @@ Definition (ADR 0014):
 - Penalty: the product over infractions of ``coefficient ** count``.
 - ``DS = RC * penalty``.
 
-Infraction names are the simulator's ``InfractionType`` values. Leaving the
-route and an off-road termination carry no coefficient: they end the episode,
-which already caps route completion. A time limit is an outcome, not an
-infraction. A name the table does not list is an error, never a silent 1.0.
+Infraction names are the simulator's ``InfractionType`` values. A time limit is
+an outcome, not an infraction. A name the table does not list is an error, never
+a silent 1.0.
+
+Tables:
+
+- ``penalties_v1`` (ADR 0014): pedestrian 0.50, vehicle 0.60, layout 0.65, red
+  light 0.70; ``route_deviation`` and ``offroad_termination`` without a
+  coefficient, on the assumption that they end the episode like in CARLA
+  Leaderboard 2.0. The simulator does not end the episode on route deviation,
+  nor on sustained off-road under the CaRL reward, so this assumption fails.
+- ``penalties_v2`` (default): v1 plus ``route_deviation`` 0.70 and
+  ``offroad_termination`` 0.70 (the Leaderboard's value for non-collision rule
+  breaks), applied per event. Off-road distance is still deducted from RC.
 """
 
 from collections.abc import Mapping
@@ -58,6 +69,18 @@ PENALTIES_V1 = InfractionTable(
     not_penalised=frozenset({"route_deviation", "offroad_termination"}),
 )
 
+PENALTIES_V2 = InfractionTable(
+    version="penalties_v2",
+    penalties={
+        **PENALTIES_V1.penalties,
+        "route_deviation": 0.70,
+        "offroad_termination": 0.70,
+    },
+    not_penalised=frozenset(),
+)
+
+DEFAULT_PENALTIES = PENALTIES_V2
+
 
 @dataclass(frozen=True)
 class DrivingScore:
@@ -83,7 +106,7 @@ def driving_score(
     route_progress_m: float,
     distance_offroad_m: float,
     infractions: Mapping[str, int],
-    table: InfractionTable = PENALTIES_V1,
+    table: InfractionTable = DEFAULT_PENALTIES,
 ) -> DrivingScore:
     completion = route_completion(
         route_length_m=route_length_m,
@@ -95,7 +118,7 @@ def driving_score(
 
 
 def score_record(
-    record: EpisodeRecord, table: InfractionTable = PENALTIES_V1
+    record: EpisodeRecord, table: InfractionTable = DEFAULT_PENALTIES
 ) -> DrivingScore:
     return driving_score(
         route_length_m=record.route_length_m,

@@ -26,7 +26,7 @@ from carlabev_lab.metrics.aggregate import (
     variant_differences,
 )
 from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1
-from carlabev_lab.metrics.driving_score import PENALTIES_V1
+from carlabev_lab.metrics.driving_score import DEFAULT_PENALTIES
 
 TABLE_METRICS = (
     "success",
@@ -125,7 +125,7 @@ def _overview(episodes: pd.DataFrame) -> str:
 
 
 def _tables_line() -> str:
-    return f"{PENALTIES_V1.version}  |  {NUPLAN_COMFORT_V1.version}"
+    return f"{DEFAULT_PENALTIES.version}  |  {NUPLAN_COMFORT_V1.version}"
 
 
 def aggregate(argv: list[str]) -> None:

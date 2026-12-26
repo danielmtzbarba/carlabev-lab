@@ -34,7 +34,7 @@ import scipy.stats
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1, ComfortTable
 from carlabev_lab.metrics.driving_score import (
-    PENALTIES_V1,
+    DEFAULT_PENALTIES,
     InfractionTable,
     score_record,
 )
@@ -200,7 +200,7 @@ def _infraction_counts(episodes: pd.DataFrame, table: InfractionTable) -> pd.Dat
 
 def episode_scores(
     episodes: pd.DataFrame,
-    table: InfractionTable = PENALTIES_V1,
+    table: InfractionTable = DEFAULT_PENALTIES,
     comfort: ComfortTable = NUPLAN_COMFORT_V1,
 ) -> pd.DataFrame:
     """Per-episode metric columns; the same definitions as ``score_record``."""
@@ -319,7 +319,7 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
 def _versions(metric: str) -> dict:
     return {
         "higher_is_better": higher_is_better(metric),
-        "driving_score_table": PENALTIES_V1.version,
+        "driving_score_table": DEFAULT_PENALTIES.version,
         "comfort_table": NUPLAN_COMFORT_V1.version,
     }
 
