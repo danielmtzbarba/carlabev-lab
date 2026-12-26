@@ -212,10 +212,25 @@ def episode_scores(
     return scored
 
 
-def per_run(episodes: pd.DataFrame) -> pd.DataFrame:
-    """Metric values per group, seed and task (suite/scenario)."""
+TASK_KEY = ("suite", "family", "profile", "variant")
+LOWER_IS_BETTER = frozenset(
+    {"collision", "timeout", "off_road", "out_of_bounds", *PER_KM}
+)
+
+
+def higher_is_better(metric: str) -> bool:
+    if metric not in METRICS:
+        raise ValueError(f"Unknown metric {metric!r}; known: {list(METRICS)}")
+    return metric not in LOWER_IS_BETTER
+
+
+def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.DataFrame:
+    """Metric values per group, seed and task; a task joins the ``task_key`` columns."""
+    missing = [column for column in task_key if column not in episodes.columns]
+    if missing:
+        raise ValueError(f"Episodes lack task key columns {missing}; evaluate again")
     scored = episode_scores(episodes[~invalid_mask(episodes)])
-    scored["task"] = scored["suite"] + "/" + scored["scenario"]
+    scored["task"] = scored[list(task_key)].fillna("").astype(str).agg("/".join, axis=1)
     grouped = scored.groupby(["group", "seed", "task"])
     runs = grouped[list(RATES)].mean()
     km = grouped["distance_driven_m"].sum() / 1000.0
@@ -234,47 +249,170 @@ def _matrix(runs: pd.DataFrame, metric: str) -> np.ndarray:
     return matrix.to_numpy(dtype=float)
 
 
-def summarise(episodes: pd.DataFrame, *, reps: int = 2000, seed: int = 0):
-    """Per group and metric: mean ± std over seeds, IQM with a bootstrap CI.
+def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate=None) -> dict:
+    """Mean ± std of per-seed means, and a stratified bootstrap estimate with CI.
+
+    ``aggregate`` defaults to the IQM. NaN anywhere gives NaN statistics.
+    """
+    aggregate = aggregate or metrics.aggregate_iqm
+    per_seed = matrix.mean(axis=1)
+    point = low = high = float("nan")
+    if not np.isnan(matrix).any():
+        points, intervals = _interval_estimates(
+            {"m": matrix}, lambda x: np.array([aggregate(x)]), reps=reps, seed=seed
+        )
+        point, low, high = points["m"][0], intervals["m"][0, 0], intervals["m"][1, 0]
+    return {
+        "seeds": len(per_seed),
+        "mean": per_seed.mean(),
+        "std": per_seed.std(ddof=1) if len(per_seed) > 1 else 0.0,
+        "iqm": point,
+        "ci_low": low,
+        "ci_high": high,
+    }
+
+
+def _versions(metric: str) -> dict:
+    return {
+        "higher_is_better": higher_is_better(metric),
+        "driving_score_table": PENALTIES_V1.version,
+        "comfort_table": NUPLAN_COMFORT_V1.version,
+    }
+
+
+def summarise(
+    episodes: pd.DataFrame,
+    *,
+    task_key: Sequence[str] = TASK_KEY,
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """Per group and metric: mean ± std over seeds, IQM with a stratified bootstrap CI.
 
     A metric that is undefined for some run (collisions per km with no distance
     driven) gets NaN statistics instead of an interval.
     """
     rows = []
     invalid = invalid_mask(episodes).groupby(episodes["group"]).sum()
-    for group, runs in per_run(episodes).groupby("group"):
-        for metric in METRICS:
-            matrix = _matrix(runs, metric)
-            per_seed = matrix.mean(axis=1)
-            iqm = low = high = float("nan")
-            if not np.isnan(matrix).any():
-                points, intervals = _interval_estimates(
-                    {group: matrix},
-                    lambda x: np.array([metrics.aggregate_iqm(x)]),
-                    reps=reps,
-                    seed=seed,
-                )
-                iqm, low, high = (
-                    points[group][0],
-                    intervals[group][0, 0],
-                    intervals[group][1, 0],
-                )
+    for group, runs in per_run(episodes, task_key).groupby("group"):
+        for metric in metric_names:
             rows.append(
                 {
                     "group": group,
                     "metric": metric,
-                    "seeds": len(per_seed),
-                    "mean": per_seed.mean(),
-                    "std": per_seed.std(ddof=1) if len(per_seed) > 1 else 0.0,
-                    "iqm": iqm,
-                    "ci_low": low,
-                    "ci_high": high,
+                    "tasks": runs["task"].nunique(),
+                    **_stats(_matrix(runs, metric), reps=reps, seed=seed),
                     "invalid_episodes": int(invalid.get(group, 0)),
-                    "driving_score_table": PENALTIES_V1.version,
-                    "comfort_table": NUPLAN_COMFORT_V1.version,
+                    **_versions(metric),
                 }
             )
     return pd.DataFrame(rows)
+
+
+FAMILY_MEAN = "mean"
+
+
+def family_table(
+    episodes: pd.DataFrame,
+    *,
+    by: Sequence[str] = ("family", "variant"),
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """One row per group, ``by`` value and metric, plus the unweighted family mean.
+
+    Per-family statistics are across seeds. The mean row averages the families
+    per seed (each family weighs the same), then across seeds; its IQM is
+    stratified over the families.
+    """
+    rows = []
+    for group, runs in per_run(episodes, by).groupby("group"):
+        for metric in metric_names:
+            matrix = _matrix(runs, metric)
+            tasks = sorted(runs["task"].unique())
+            for index, task in enumerate(tasks):
+                stats = _stats(matrix[:, [index]], reps=reps, seed=seed)
+                rows.append(
+                    {"group": group, "task": task, "metric": metric}
+                    | stats
+                    | _versions(metric)
+                )
+            stats = _stats(matrix, reps=reps, seed=seed)
+            rows.append(
+                {"group": group, "task": FAMILY_MEAN, "metric": metric}
+                | stats
+                | _versions(metric)
+            )
+    return pd.DataFrame(rows)
+
+
+def variant_differences(
+    episodes: pd.DataFrame,
+    *,
+    a: str = "reactive",
+    b: str = "non_reactive",
+    metric_names: Sequence[str] = METRICS,
+    reps: int = 2000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """Per group, family and metric: variant ``a`` minus variant ``b``, paired by seed.
+
+    Every seed that has one variant of a family needs the other. The interval is
+    a bootstrap over seeds of the mean difference. The mean row averages the
+    families' differences per seed.
+    """
+    runs = per_run(episodes, ("family", "variant"))
+    runs[["family", "variant"]] = runs["task"].str.split("/", n=1, expand=True)
+    runs = runs[runs["variant"].isin([a, b])]
+    if runs.empty:
+        raise ValueError(f"No episodes with variant {a!r} or {b!r}")
+    rows = []
+    for group, group_runs in runs.groupby("group"):
+        for metric in metric_names:
+            table = group_runs.pivot_table(
+                index="seed", columns=["family", "variant"], values=metric, dropna=False
+            )
+            families = sorted(group_runs["family"].unique())
+            differences = []
+            for family in families:
+                pair = [(family, variant) for variant in (a, b)]
+                if any(column not in table.columns for column in pair):
+                    raise ValueError(f"{group}/{family}: needs both {a!r} and {b!r}")
+                counts = (
+                    group_runs[group_runs["family"] == family]
+                    .groupby("seed")["variant"]
+                    .nunique()
+                )
+                if (counts < 2).any():
+                    raise ValueError(
+                        f"{group}/{family}: every seed needs both {a!r} and {b!r}"
+                    )
+                difference = (table[pair[0]] - table[pair[1]]).to_numpy()[:, None]
+                differences.append(difference)
+                rows.append(
+                    {"group": group, "family": family, "metric": metric}
+                    | _stats(
+                        difference,
+                        reps=reps,
+                        seed=seed,
+                        aggregate=metrics.aggregate_mean,
+                    )
+                    | {"difference": f"{a} - {b}"}
+                    | _versions(metric)
+                )
+            all_families = np.hstack(differences)
+            rows.append(
+                {"group": group, "family": FAMILY_MEAN, "metric": metric}
+                | _stats(
+                    all_families, reps=reps, seed=seed, aggregate=metrics.aggregate_mean
+                )
+                | {"difference": f"{a} - {b}"}
+                | _versions(metric)
+            )
+    table = pd.DataFrame(rows).rename(columns={"iqm": "estimate"})
+    return table
 
 
 def probability_of_improvement(
@@ -283,11 +421,20 @@ def probability_of_improvement(
     b: str,
     metric: str = "success",
     *,
+    task_key: Sequence[str] = TASK_KEY,
     reps: int = 2000,
     seed: int = 0,
 ) -> tuple[float, float, float]:
-    runs = per_run(episodes)
-    pair = tuple(_matrix(runs[runs["group"] == g], metric) for g in (a, b))
+    """P(group ``a`` is better than group ``b``) on ``metric``, with a CI.
+
+    For metrics where lower is better (collision rates, collisions per km) the
+    scores are negated first, so the result always reads as "``a`` is better".
+    """
+    sign = 1.0 if higher_is_better(metric) else -1.0
+    runs = per_run(episodes, task_key)
+    pair = tuple(sign * _matrix(runs[runs["group"] == g], metric) for g in (a, b))
+    if any(np.isnan(m).any() for m in pair):
+        return float("nan"), float("nan"), float("nan")
     points, intervals = _interval_estimates(
         {"pair": pair},
         metrics.probability_of_improvement,
