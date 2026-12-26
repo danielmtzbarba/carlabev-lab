@@ -741,3 +741,14 @@ def test_penalties_v1_stays_as_adr_0014_approved_it():
     for name in ("collision_pedestrian", "collision_vehicle", "collision_layout"):
         assert PENALTIES_V1.penalties[name] == PENALTIES_V2.penalties[name]
     assert PENALTIES_V2.penalties["red_light"] == PENALTIES_V1.penalties["red_light"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("shape", [(1, 1), (3, 1), (4, 1), (5, 3), (10, 6), (7, 2)])
+def test_iqm_equals_rliable_for_any_size(shape):
+    from carlabev_lab.metrics.aggregate import _iqm
+
+    scores = np.random.default_rng(sum(shape)).uniform(size=shape)
+    assert _iqm(scores) == pytest.approx(rliable_metrics.aggregate_iqm(scores))
+    batch = np.stack([scores, scores[::-1]])
+    assert _iqm(batch) == pytest.approx([rliable_metrics.aggregate_iqm(scores)] * 2)

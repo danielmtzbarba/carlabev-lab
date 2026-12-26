@@ -29,7 +29,6 @@ from functools import reduce
 
 import numpy as np
 import pandas as pd
-import scipy.stats
 
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1, ComfortTable
@@ -83,9 +82,14 @@ def _resample(matrix: np.ndarray, reps: int, rng: np.random.Generator):
 
 
 def _iqm(scores: np.ndarray) -> np.ndarray:
-    """Interquartile mean over the last two axes (rliable's aggregate_iqm)."""
-    flat = scores.reshape(*scores.shape[:-2], -1)
-    return scipy.stats.trim_mean(flat, proportiontocut=0.25, axis=-1)
+    """Interquartile mean over the last two axes (rliable's aggregate_iqm).
+
+    Same as ``scipy.stats.trim_mean(flat, 0.25)``: drop ``int(0.25 n)`` values
+    at each end of the sorted scores and average the rest.
+    """
+    flat = np.sort(scores.reshape(*scores.shape[:-2], -1), axis=-1)
+    cut = int(0.25 * flat.shape[-1])
+    return flat[..., cut : flat.shape[-1] - cut].mean(axis=-1)
 
 
 def _mean(scores: np.ndarray) -> np.ndarray:
