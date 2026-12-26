@@ -131,3 +131,17 @@ def test_each_action_space_trains_and_evaluates_end_to_end(tmp_path, monkeypatch
         episodes = read_episodes(run / "episodes" / "eval.parquet")
         assert len(episodes) == 2, name
         assert set(episodes["policy_mode"]) == {"deterministic"}, name
+
+
+@pytest.mark.unit
+def test_names_for_the_slurm_array_match_the_study(specs):
+    import subprocess
+    import sys
+
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "action_trainer_ablation.py"), "--names"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert out == list(specs)  # the array index order of train_array.sh

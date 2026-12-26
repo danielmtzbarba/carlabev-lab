@@ -1,7 +1,8 @@
 """Write configs/studies/action_trainer_ablation.yaml: the full cross of action
 spaces and PPO trainer settings.
 
-    uv run --locked python tools/action_trainer_ablation.py
+    uv run --locked python tools/action_trainer_ablation.py           # write the YAML
+    uv run --locked python tools/action_trainer_ablation.py --names   # list experiments
 
 Edit this file, not the YAML; a test fails if the two differ.
 """
@@ -143,5 +144,10 @@ def render() -> str:
 
 
 if __name__ == "__main__":
-    STUDY.write_text(render(), encoding="utf-8")
-    print(f"{len(build()['experiments'])} experiments -> {STUDY}")
+    import sys
+
+    if sys.argv[1:] == ["--names"]:  # for EXPERIMENTS= in infra/slurm/train_array.sh
+        print(" ".join(build()["experiments"]))
+    else:
+        STUDY.write_text(render(), encoding="utf-8")
+        print(f"{len(build()['experiments'])} experiments -> {STUDY}")
