@@ -540,3 +540,88 @@ def test_episode_file_schema(monkeypatch, tmp_path, suffix):
         assert types.is_float_dtype(frame[name]), name
     for name in (c for c in frame.columns if c.startswith("infraction/")):
         assert types.is_integer_dtype(frame[name]), name
+
+
+class RandomPolicy:
+    policy_id, mode = "random", "stochastic"
+
+    def __init__(self, envs):
+        self.rng = np.random.default_rng(0)
+        self.actions = envs.single_action_space.n
+
+    def reset(self, mask):
+        pass
+
+    def act(self, obs, info):
+        return self.rng.integers(self.actions, size=len(obs))
+
+
+class AutopilotPolicy:
+    """The simulator's rule-based driver; needs a single sync env."""
+
+    policy_id, mode = "autopilot", "rule_based"
+
+    def __init__(self, envs):
+        from CarlaBEV.src.control.autopilot import Autopilot
+
+        self.env = envs.unwrapped.envs[0].unwrapped
+        self.pilot = Autopilot()
+
+    def reset(self, mask):
+        self.pilot.reset(self.env)
+
+    def act(self, obs, info):
+        return np.asarray([self.pilot.act(self.env)])
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_exported_termination_counts_equal_the_simulators(monkeypatch, tmp_path):
+    """LAB-03: counts per termination cause in the file equal the simulator's."""
+    from collections import Counter
+
+    from carlabev_lab.config.loader import load_studies
+    from carlabev_lab.envs.factory import build_vector_env
+    from carlabev_lab.evaluation.episodes import episode_list
+    from carlabev_lab.metrics.aggregate import TERMINATIONS, episode_scores
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "assets").symlink_to(root / "assets", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    studies = load_studies(root / "configs" / "studies")
+    runs = [  # policies chosen to reach every termination cause
+        ("navigation", "exp_1", 60.0, 3, AutopilotPolicy),  # success, timeout
+        ("navigation", "exp_1", 20.0, 8, RandomPolicy),  # collision, off_road
+        ("navigation_difficulty", "exp_3", 20.0, 12, RandomPolicy),  # out_of_bounds
+        ("navigation", "exp_1", 1.0, 2, lambda envs: Idle()),  # timeout
+    ]
+    records, raw = [], []
+    for study, experiment, cap, count, make in runs:
+        spec = studies[study][experiment]
+        env = spec.env.model_copy(
+            update={"vector": "sync", "max_episode_duration_s": cap}
+        )
+        episodes = episode_list(spec.eval.protocols, count=count)
+        # One env: no idle slot can finish an unlisted episode.
+        with closing(
+            Recording(build_vector_env(env, num_envs=1, seed=0, evaluation=True))
+        ) as envs:
+            records += evaluate(
+                make(envs), envs, episodes, run_id="r", seed=0, checkpoint_step=0
+            )
+            raw += envs.finished
+
+    # The simulator reports the cause twice; both agree.
+    for summary in raw:
+        assert summary["termination"] == summary["metrics"]["outcome"]["termination"]
+    reported = Counter(str(summary["termination"]) for summary in raw)
+    assert set(reported) == set(TERMINATIONS.values())  # every cause reached
+
+    path = tmp_path / "eval.parquet"
+    write_episodes(path, records)
+    frame = read_episodes(path)
+    assert Counter(frame["termination"]) == reported
+    scores = episode_scores(frame)
+    for name, cause in TERMINATIONS.items():
+        assert scores[name].sum() == reported[cause], name
