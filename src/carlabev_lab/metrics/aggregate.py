@@ -8,7 +8,12 @@ import pandas as pd
 from rliable import library, metrics
 
 from carlabev_lab.core.records import EpisodeRecord
-from carlabev_lab.metrics.driving_score import driving_score
+from carlabev_lab.metrics.driving_score import (
+    PENALTIES_V1,
+    InfractionTable,
+    driving_score,
+    score_record,
+)
 
 RATES = ("success", "collision", "timeout", "route_completion", "driving_score")
 
@@ -41,34 +46,49 @@ def summarize_eval_records(records: Sequence[EpisodeRecord]) -> dict[str, float]
         "eval/collision": sum(r.termination == "collision" for r in records) / n,
         "eval/timeout": sum(r.termination == "max_actions" for r in records) / n,
         "eval/route_completion": sum(r.route_completion for r in records) / n,
-        "eval/driving_score": sum(
-            driving_score(r.route_completion, r.infractions) for r in records
-        )
-        / n,
+        "eval/driving_score": sum(score_record(r).score for r in records) / n,
         "eval/return": sum(r.episode_return for r in records) / n,
         "eval/length": sum(r.length for r in records) / n,
     }
 
 
-def episode_scores(episodes: pd.DataFrame) -> pd.DataFrame:
+DS_COLUMNS = ("route_length_m", "route_progress_m", "distance_offroad_m")
+
+
+def episode_scores(
+    episodes: pd.DataFrame, table: InfractionTable = PENALTIES_V1
+) -> pd.DataFrame:
+    missing = [c for c in DS_COLUMNS if c not in episodes.columns]
+    if missing:
+        raise ValueError(
+            f"Episodes lack {missing}: they were written before the evaluator "
+            "read the simulator's schema v1 metrics; evaluate again"
+        )
     infractions = episodes.filter(like="infraction/").fillna(0)
     scored = episodes.copy()
     scored["success"] = (episodes["termination"] == "success").astype(float)
     scored["collision"] = (episodes["termination"] == "collision").astype(float)
     scored["timeout"] = (episodes["termination"] == "max_actions").astype(float)
-    scored["driving_score"] = [
+    results = [
         driving_score(
-            completion,
-            {
+            route_length_m=float(row["route_length_m"]),
+            route_progress_m=float(row["route_progress_m"]),
+            distance_offroad_m=float(row["distance_offroad_m"]),
+            reported_completion=float(row["route_completion"]),
+            infractions={
                 column.removeprefix("infraction/"): int(value)
-                for column, value in row.items()
+                for column, value in counts.items()
                 if value
             },
+            table=table,
         )
-        for completion, (_, row) in zip(
-            episodes["route_completion"], infractions.iterrows(), strict=True
+        for (_, row), (_, counts) in zip(
+            episodes.iterrows(), infractions.iterrows(), strict=True
         )
     ]
+    scored["driving_score"] = [r.score for r in results]
+    scored["driving_score_rc"] = [r.route_completion for r in results]
+    scored["driving_score_penalty"] = [r.penalty for r in results]
     return scored
 
 
@@ -88,6 +108,7 @@ def per_run(episodes: pd.DataFrame) -> pd.DataFrame:
 
 
 def summarise(episodes: pd.DataFrame, *, reps: int = 2000, seed: int = 0):
+    """Per group and metric: mean ± std over seeds, IQM with a bootstrap CI."""
     rows = []
     for group, runs in per_run(episodes).groupby("group"):
         for metric in RATES:
@@ -109,6 +130,7 @@ def summarise(episodes: pd.DataFrame, *, reps: int = 2000, seed: int = 0):
                     "iqm": points[group][0],
                     "ci_low": intervals[group][0, 0],
                     "ci_high": intervals[group][1, 0],
+                    "driving_score_table": PENALTIES_V1.version,
                 }
             )
     return pd.DataFrame(rows)

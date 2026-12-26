@@ -254,7 +254,7 @@ def test_records_equal_what_the_simulator_reports(monkeypatch, tmp_path):
     from carlabev_lab.config.loader import load_studies
     from carlabev_lab.envs.factory import build_vector_env
     from carlabev_lab.evaluation.episodes import episode_list
-    from carlabev_lab.metrics.driving_score import NOT_PENALISED, PENALTIES_V1
+    from carlabev_lab.metrics.driving_score import PENALTIES_V1
 
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "assets").symlink_to(root / "assets", target_is_directory=True)
@@ -290,4 +290,4 @@ def test_records_equal_what_the_simulator_reports(monkeypatch, tmp_path):
                 assert record.comfort[name] == values[slot]
         events = metrics["infractions"][slot]
         assert sum(record.infractions.values()) == len(events)
-    assert set(PENALTIES_V1) | NOT_PENALISED == set(get_args(InfractionType))
+    assert PENALTIES_V1.names == set(get_args(InfractionType))

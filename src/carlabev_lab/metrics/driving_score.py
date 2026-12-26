@@ -1,27 +1,109 @@
-"""CARLA Leaderboard style: route completion times a penalty per infraction.
+"""Driving Score, CARLA Leaderboard style: route completion times infraction penalties.
+
+Definition (ADR 0014):
+
+- Route completion ``RC = max(0, (route_progress_m - distance_offroad_m) / route_length_m)``,
+  from the simulator's ``metrics.progress``. Distance driven off the road does not
+  count as progress. With a zero-length route nothing can be deducted, so the
+  simulator's own ``route_completion`` is used.
+- Penalty: the product over infractions of ``coefficient ** count``.
+- ``DS = RC * penalty``.
 
 Infraction names are the simulator's ``InfractionType`` values. Leaving the
 route and an off-road termination carry no coefficient: they end the episode,
 which already caps route completion. A time limit is an outcome, not an
-infraction.
+infraction. A name the table does not list is an error, never a silent 1.0.
 """
 
-PENALTIES_V1 = {
-    "collision_pedestrian": 0.50,
-    "collision_vehicle": 0.60,
-    "collision_layout": 0.65,
-    "red_light": 0.70,
-}
-NOT_PENALISED = {"route_deviation", "offroad_termination"}
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from carlabev_lab.core.records import EpisodeRecord
+
+
+@dataclass(frozen=True)
+class InfractionTable:
+    """Versioned mapping from simulator infraction types to penalty coefficients."""
+
+    version: str
+    penalties: Mapping[str, float]
+    not_penalised: frozenset[str]
+
+    @property
+    def names(self) -> frozenset[str]:
+        return frozenset(self.penalties) | self.not_penalised
+
+    def penalty(self, infractions: Mapping[str, int]) -> float:
+        unmapped = set(infractions) - self.names
+        if unmapped:
+            raise ValueError(
+                f"Unmapped infractions for {self.version}: {sorted(unmapped)}"
+            )
+        factor = 1.0
+        for name, count in infractions.items():
+            factor *= self.penalties.get(name, 1.0) ** count
+        return factor
+
+
+PENALTIES_V1 = InfractionTable(
+    version="penalties_v1",
+    penalties={
+        "collision_pedestrian": 0.50,
+        "collision_vehicle": 0.60,
+        "collision_layout": 0.65,
+        "red_light": 0.70,
+    },
+    not_penalised=frozenset({"route_deviation", "offroad_termination"}),
+)
+
+
+@dataclass(frozen=True)
+class DrivingScore:
+    route_completion: float
+    penalty: float
+    score: float
+
+
+def route_completion(
+    *,
+    route_length_m: float,
+    route_progress_m: float,
+    distance_offroad_m: float,
+    reported: float,
+) -> float:
+    """Route completion with distance driven off the road deducted."""
+    if route_length_m <= 0.0:
+        return reported
+    return max(0.0, (route_progress_m - distance_offroad_m) / route_length_m)
 
 
 def driving_score(
-    route_completion: float, infractions: dict[str, int], penalties=PENALTIES_V1
-) -> float:
-    unmapped = set(infractions) - set(penalties) - NOT_PENALISED
-    if unmapped:
-        raise ValueError(f"Unmapped infractions: {sorted(unmapped)}")
-    score = route_completion
-    for name, count in infractions.items():
-        score *= penalties.get(name, 1.0) ** count
-    return score
+    *,
+    route_length_m: float,
+    route_progress_m: float,
+    distance_offroad_m: float,
+    reported_completion: float,
+    infractions: Mapping[str, int],
+    table: InfractionTable = PENALTIES_V1,
+) -> DrivingScore:
+    completion = route_completion(
+        route_length_m=route_length_m,
+        route_progress_m=route_progress_m,
+        distance_offroad_m=distance_offroad_m,
+        reported=reported_completion,
+    )
+    penalty = table.penalty(infractions)
+    return DrivingScore(completion, penalty, completion * penalty)
+
+
+def score_record(
+    record: EpisodeRecord, table: InfractionTable = PENALTIES_V1
+) -> DrivingScore:
+    return driving_score(
+        route_length_m=record.route_length_m,
+        route_progress_m=record.route_progress_m,
+        distance_offroad_m=record.distance_offroad_m,
+        reported_completion=record.route_completion,
+        infractions=record.infractions,
+        table=table,
+    )
