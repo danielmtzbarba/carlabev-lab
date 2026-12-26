@@ -478,6 +478,16 @@ def test_variant_differences_need_both_variants_for_every_seed():
     with pytest.raises(ValueError, match="needs both"):
         variant_differences(only_one, metric_names=["success"], reps=10)
 
+    # Seed 2 played lead_brake but no jaywalk at all: named, not a silent NaN.
+    gap = pd.DataFrame(
+        runs_of("g", "jaywalk", "reactive", [3, 5])
+        + runs_of("g", "jaywalk", "non_reactive", [6, 6])
+        + runs_of("g", "lead_brake", "reactive", [3, 5, 7])
+        + runs_of("g", "lead_brake", "non_reactive", [6, 6, 7])
+    )
+    with pytest.raises(ValueError, match=r"g/jaywalk.*seeds \[2\] have no 'reactive'"):
+        variant_differences(gap, metric_names=["success"], reps=10)
+
 
 @pytest.mark.unit
 def test_probability_of_improvement_reads_as_a_is_better_for_every_metric():

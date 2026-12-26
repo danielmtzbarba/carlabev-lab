@@ -381,20 +381,20 @@ def variant_differences(
                 index="seed", columns=["family", "variant"], values=metric, dropna=False
             )
             families = sorted(group_runs["family"].unique())
+            seeds = set(group_runs["seed"])
             differences = []
             for family in families:
                 pair = [(family, variant) for variant in (a, b)]
                 if any(column not in table.columns for column in pair):
                     raise ValueError(f"{group}/{family}: needs both {a!r} and {b!r}")
-                counts = (
-                    group_runs[group_runs["family"] == family]
-                    .groupby("seed")["variant"]
-                    .nunique()
-                )
-                if (counts < 2).any():
-                    raise ValueError(
-                        f"{group}/{family}: every seed needs both {a!r} and {b!r}"
-                    )
+                of_family = group_runs[group_runs["family"] == family]
+                for variant in (a, b):
+                    have = set(of_family.loc[of_family["variant"] == variant, "seed"])
+                    if missing := sorted(seeds - have):
+                        raise ValueError(
+                            f"{group}/{family}: every seed needs both {a!r} and "
+                            f"{b!r}; seeds {missing} have no {variant!r} episodes"
+                        )
                 difference = (table[pair[0]] - table[pair[1]]).to_numpy()[:, None]
                 differences.append(difference)
                 rows.append(
