@@ -662,3 +662,70 @@ def test_family_mean_weighs_each_family_once():
     )
     rows = family_table(frame, metric_names=["success"], reps=50).set_index("task")
     assert rows.loc["mean", "mean"] == pytest.approx((0.3 + 0.9) / 2)  # not 0.5
+
+
+@pytest.mark.unit
+def test_running_summary_equals_the_batch_summary_at_every_step():
+    from carlabev_lab.metrics.aggregate import RunningSummary
+
+    base = dict(
+        run_id="r",
+        episode=0,
+        seed=0,
+        checkpoint_step=0,
+        policy_id="p",
+        policy_mode="deterministic",
+        suite="s",
+        scenario="a",
+        variant="",
+        split="eval",
+        scene_key="k",
+        terminated=True,
+        truncated=False,
+        episode_return=1.0,
+        length=5,
+        route_length_m=100.0,
+        comfort=SMOOTH,
+    )
+    records = [
+        EpisodeRecord(
+            **base,
+            termination="success",
+            route_completion=1.0,
+            route_progress_m=100.0,
+            distance_driven_m=100.0,
+        ),
+        EpisodeRecord(
+            **base,
+            termination="collision",
+            route_completion=0.4,
+            route_progress_m=40.0,
+            distance_driven_m=45.0,
+            infractions={"collision_vehicle": 1},
+        ),
+        EpisodeRecord(
+            **base | {"route_length_m": 0.0},
+            termination="success",
+            route_completion=1.0,
+            invalid_reason="zero_length_route",
+        ),
+        EpisodeRecord(
+            **base,
+            termination="max_actions",
+            route_completion=0.2,
+            route_progress_m=20.0,
+            distance_driven_m=20.0,
+            infractions={"red_light": 1},
+        ),
+    ]
+    running = RunningSummary()
+    for count, record in enumerate(records, start=1):
+        running.add(record)
+        expected = summarize_eval_records(records[:count])
+        got = running.stats()
+        assert got.keys() == expected.keys()
+        for key, value in expected.items():
+            assert got[key] == pytest.approx(value, nan_ok=True), key
+    assert got["eval/invalid"] == 1.0
+    assert got["eval/success"] == pytest.approx(1 / 3)
+    assert got["eval/collisions_per_km"] == pytest.approx(1 / 0.165)

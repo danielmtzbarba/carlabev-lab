@@ -26,7 +26,7 @@ from carlabev_lab.config.scenes import default_manifest_path
 from carlabev_lab.config.spec import ProtocolRef, RunSpec
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.evaluation.episodes import episode_list
-from carlabev_lab.metrics.aggregate import summarize_eval_records
+from carlabev_lab.metrics.aggregate import RunningSummary, summarize_eval_records
 from carlabev_lab.policies.actor import load_policy
 
 
@@ -231,15 +231,15 @@ def main(argv: list[str]) -> None:
     )
 
     started = time.perf_counter()
-    running: list[EpisodeRecord] = []
+    running = RunningSummary()
     with _make_progress(console) as progress:
         task = progress.add_task(
             "eval", total=schedule_len, stats="starting vector envs..."
         )
 
         def on_record(record: EpisodeRecord, completed: int, total: int) -> None:
-            running.append(record)
-            cur = summarize_eval_records(running)
+            running.add(record)  # O(1); the bar is refreshed after every episode
+            cur = running.stats()
             progress.update(
                 task,
                 completed=completed,

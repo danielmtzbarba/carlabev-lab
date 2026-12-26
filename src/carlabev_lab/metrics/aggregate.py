@@ -101,45 +101,77 @@ def _percentile_interval(draws: np.ndarray, size: float = 0.95) -> tuple[float, 
     return float(low), float(high)
 
 
+class RunningSummary:
+    """The flat evaluation summary, updated one record at a time in O(1).
+
+    Invalid episodes are counted in ``eval/invalid`` and left out of the rates,
+    which are NaN while no valid episode has been added.
+    """
+
+    RATE_KEYS = (
+        "success",
+        "infraction_free",
+        *TERMINATIONS,
+        "route_completion",
+        "driving_score",
+        "comfortable",
+        "return",
+        "length",
+    )
+
+    def __init__(self, comfort: ComfortTable = NUPLAN_COMFORT_V1):
+        self.comfort = comfort
+        self.invalid = 0
+        self.valid = 0
+        self.sums = dict.fromkeys(self.RATE_KEYS, 0.0)
+        self.km = 0.0
+        self.collisions = 0
+
+    def add(self, record: EpisodeRecord) -> None:
+        if record.invalid_reason:
+            self.invalid += 1
+            return
+        self.valid += 1
+        clean = not any(record.infractions.values())
+        values = {
+            "success": record.termination == "success" and clean,
+            "infraction_free": clean,
+            **{
+                name: record.termination == cause
+                for name, cause in TERMINATIONS.items()
+            },
+            "route_completion": record.route_completion,
+            "driving_score": score_record(record).score,
+            "comfortable": all(self.comfort.evaluate(record.comfort).values()),
+            "return": record.episode_return,
+            "length": record.length,
+        }
+        for key, number in values.items():
+            self.sums[key] += float(number)
+        self.km += record.distance_driven_m / 1000.0
+        self.collisions += sum(record.infractions.get(c, 0) for c in COLLISIONS)
+
+    def stats(self) -> dict[str, float]:
+        if not self.valid + self.invalid:
+            return {}
+        nan = float("nan")
+        stats = {"eval/invalid": float(self.invalid)}
+        for key in self.RATE_KEYS:
+            stats[f"eval/{key}"] = self.sums[key] / self.valid if self.valid else nan
+        stats["eval/collisions_per_km"] = (
+            self.collisions / self.km if self.km > 0 else nan
+        )
+        return stats
+
+
 def summarize_eval_records(
     records: Sequence[EpisodeRecord], comfort: ComfortTable = NUPLAN_COMFORT_V1
 ) -> dict[str, float]:
-    """Flat scalar summary of one evaluation batch for logging sinks.
-
-    Invalid episodes are counted in ``eval/invalid`` and left out of the rates,
-    which are NaN when no valid episode is left.
-    """
-    if not records:
-        return {}
-    valid = [r for r in records if not r.invalid_reason]
-    n = len(valid)
-
-    def mean(values) -> float:
-        return sum(values) / n if n else float("nan")
-
-    stats = {
-        "eval/invalid": float(len(records) - n),
-        "eval/success": mean(
-            r.termination == "success" and not any(r.infractions.values())
-            for r in valid
-        ),
-        "eval/infraction_free": mean(not any(r.infractions.values()) for r in valid),
-    }
-    for name, termination in TERMINATIONS.items():
-        stats[f"eval/{name}"] = mean(r.termination == termination for r in valid)
-    km = sum(r.distance_driven_m for r in valid) / 1000.0
-    collisions = sum(r.infractions.get(c, 0) for r in valid for c in COLLISIONS)
-    stats |= {
-        "eval/route_completion": mean(r.route_completion for r in valid),
-        "eval/driving_score": mean(score_record(r).score for r in valid),
-        "eval/comfortable": mean(
-            all(comfort.evaluate(r.comfort).values()) for r in valid
-        ),
-        "eval/collisions_per_km": collisions / km if km > 0 else float("nan"),
-        "eval/return": mean(r.episode_return for r in valid),
-        "eval/length": mean(r.length for r in valid),
-    }
-    return stats
+    """Flat scalar summary of one evaluation batch for logging sinks."""
+    running = RunningSummary(comfort)
+    for record in records:
+        running.add(record)
+    return running.stats()
 
 
 def invalid_mask(episodes: pd.DataFrame) -> pd.Series:
