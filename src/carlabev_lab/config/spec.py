@@ -78,6 +78,10 @@ class RunSpec(Spec):
     train: ProtocolRef
     eval: EvalSpec
     tags: list[str] = Field(default_factory=list)
+    seed_namespace: Literal["train", "tuning"] = "train"
+    """Seed range the study's runs must use (`tracking.seeding.SEED_NAMESPACES`):
+    `train` for runs that support claims, `tuning` for decision-making runs such
+    as ablations, so the two never share a seed."""
 
     @model_validator(mode="after")
     def _strict_library_protocols(self):

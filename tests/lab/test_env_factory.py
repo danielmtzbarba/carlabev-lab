@@ -113,6 +113,14 @@ def test_one_vector_reset_takes_different_options_per_slot():
 @pytest.mark.parametrize("study", sorted(specs()))
 def test_study_resets_and_steps_on_the_pinned_simulator(study, tmp_path):
     spec = next(iter(specs()[study].values()))
+    manifest = (
+        spec.train.params.get("manifest") if spec.train.name == "library" else None
+    )
+    if manifest is not None and not Path(manifest).is_file():
+        pytest.skip(
+            f"{study} needs the scene library {manifest}, built with drl scene build; "
+            "its action spaces are trained end to end in test_ablation_study"
+        )
     protocol = build_protocol(spec.train, seed=0, key="t", num_envs=1)
     with closing(build_vector_env(spec.env, num_envs=1, seed=0)) as envs:
         seeds, options = protocol.reset_args([True])
