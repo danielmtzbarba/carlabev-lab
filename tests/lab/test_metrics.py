@@ -637,3 +637,16 @@ def test_rates_are_defined_for_a_policy_that_never_moves():
     still["infraction/collision_vehicle"] = 0
     table = summarise(still, metric_names=RATES, reps=50)
     assert table[["mean", "iqm", "ci_low", "ci_high"]].notna().all().all()
+
+
+@pytest.mark.unit
+def test_a_group_with_only_invalid_episodes_is_kept_and_counted():
+    good = pd.DataFrame(episodes("a", [5, 6])).assign(invalid_reason="")
+    bad = pd.DataFrame(episodes("b", [5])).assign(
+        invalid_reason="zero_length_route", route_length_m=0.0
+    )
+    table = summarise(pd.concat([good, bad]), reps=20).set_index(["group", "metric"])
+    row = table.loc[("b", "success")]
+    assert row["seeds"] == 0 and row["invalid_episodes"] == 10
+    assert np.isnan(row["mean"]) and np.isnan(row["iqm"])
+    assert table.loc[("a", "success"), "seeds"] == 2

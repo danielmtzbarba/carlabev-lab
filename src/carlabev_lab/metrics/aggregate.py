@@ -25,6 +25,7 @@ metric and counted.
 """
 
 from collections.abc import Sequence
+from functools import reduce
 
 import numpy as np
 import pandas as pd
@@ -233,7 +234,9 @@ def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.Da
     if missing:
         raise ValueError(f"Episodes lack task key columns {missing}; evaluate again")
     scored = episode_scores(episodes[~invalid_mask(episodes)])
-    scored["task"] = scored[list(task_key)].fillna("").astype(str).agg("/".join, axis=1)
+    keys = [scored[column].fillna("").astype(str) for column in task_key]
+    # Joined column by column so an empty frame (every episode invalid) works.
+    scored["task"] = reduce(lambda left, right: left + "/" + right, keys)
     grouped = scored.groupby(["group", "seed", "task"])
     runs = grouped[list(RATES)].mean()
     km = grouped["distance_driven_m"].sum() / 1000.0
@@ -261,6 +264,9 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
     statistics.
     """
     function = AGGREGATES[aggregate]
+    if matrix.shape[0] == 0:
+        nan = float("nan")
+        return dict(seeds=0, mean=nan, std=nan, iqm=nan, ci_low=nan, ci_high=nan)
     per_seed = matrix.mean(axis=1)
     point = low = high = float("nan")
     if not np.isnan(matrix).any():
@@ -301,14 +307,20 @@ def summarise(
     """
     rows = []
     invalid = invalid_mask(episodes).groupby(episodes["group"]).sum()
-    for group, runs in per_run(episodes, task_key).groupby("group"):
+    all_runs = per_run(episodes, task_key)
+    for group in sorted(episodes["group"].unique()):
+        runs = all_runs[all_runs["group"] == group]
         for metric in metric_names:
+            if runs.empty:  # every episode of the group is invalid
+                stats = _stats(np.full((0, 1), np.nan), reps=reps, seed=seed)
+            else:
+                stats = _stats(_matrix(runs, metric), reps=reps, seed=seed)
             rows.append(
                 {
                     "group": group,
                     "metric": metric,
                     "tasks": runs["task"].nunique(),
-                    **_stats(_matrix(runs, metric), reps=reps, seed=seed),
+                    **stats,
                     "invalid_episodes": int(invalid.get(group, 0)),
                     **_versions(metric),
                 }
