@@ -15,6 +15,7 @@ from rich.progress import (
     TaskProgressColumn,
     TextColumn,
     TimeElapsedColumn,
+    TimeRemainingColumn,
 )
 from rich.table import Table
 from rich.text import Text
@@ -168,23 +169,35 @@ def saved(console: Console, paths: list[Path]) -> None:
         console.print(f"  [dim]Saved -> {path}[/dim]")
 
 
+def fmt_duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    mins, secs = divmod(int(round(seconds)), 60)
+    hours, mins = divmod(mins, 60)
+    if hours:
+        return f"{hours}h {mins:02d}m {secs:02d}s"
+    return f"{mins}m {secs:02d}s"
+
+
 class _SpacedProgress(Progress):
-    """Progress bar rendered with a single blank spacer line above it."""
+    """Render one blank spacer line above live progress bars without splitting logs."""
 
     def get_renderable(self):
         return Group(Text(""), super().get_renderable())
 
 
-def progress(console: Console) -> Progress:
+def progress(console: Console, *, indent: str = "  ") -> Progress:
+    """The live progress bar of every command (the `drl validate` layout)."""
     return _SpacedProgress(
-        TextColumn("  "),
+        TextColumn(indent, table_column=None),
         SpinnerColumn(),
-        TextColumn("[bold cyan]{task.description}[/bold cyan]"),
-        BarColumn(bar_width=24),
-        MofNCompleteColumn(),
+        TextColumn("[bold cyan]{task.description}"),
+        BarColumn(),
         TaskProgressColumn(),
+        MofNCompleteColumn(),
+        TextColumn("[dim]{task.fields[stats]}"),
         TimeElapsedColumn(),
-        TextColumn("[dim]{task.fields[stats]}[/dim]"),
+        TimeRemainingColumn(),
         console=console,
         transient=True,
     )
