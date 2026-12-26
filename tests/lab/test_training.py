@@ -76,10 +76,15 @@ def test_resumed_run_matches_an_uninterrupted_one(tmp_path):
 @pytest.mark.integration
 @pytest.mark.envdep
 def test_evaluation_does_not_depend_on_the_number_of_envs():
+    """LAB-03: same scene multiset and identical records for 1, 3 and 7 envs.
+
+    16 episodes, so every slot is refilled several times at 3 and 7 envs.
+    14 envs is checked by `drl validate` on the cluster.
+    """
     spec = short_spec()
     learner, envs = build(spec)
     envs.close()
-    episodes = episode_list(spec.eval.protocols, count=5)
+    episodes = episode_list(spec.eval.protocols, count=16)
 
     def run(num_envs):
         with closing(
@@ -95,10 +100,13 @@ def test_evaluation_does_not_depend_on_the_number_of_envs():
             )
             return sorted(records, key=lambda r: r.episode)
 
-    one, three = run(1), run(3)
+    one, three, seven = run(1), run(3), run(7)
 
-    assert [r.episode for r in one] == list(range(5))
-    assert one == three
+    assert [r.episode for r in one] == list(range(16))
+    scenes = sorted(r.scene_key for r in one)
+    assert sorted(r.scene_key for r in three) == scenes
+    assert sorted(r.scene_key for r in seven) == scenes
+    assert one == three == seven
     assert all(r.scene_key and r.route_length_m > 0 for r in one)
 
 
