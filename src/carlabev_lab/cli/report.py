@@ -256,6 +256,15 @@ def aggregate(argv: list[str]) -> None:
     console.print(f"  [dim]Done in {time.perf_counter() - started:.1f}s[/dim]\n")
 
 
+def paired_families(episodes: pd.DataFrame, a: str, b: str) -> list[str]:
+    """Families with valid episodes of both variants."""
+    if "family" not in episodes or "variant" not in episodes:
+        return []
+    valid = episodes[~invalid_mask(episodes)]
+    seen = valid.groupby("family")["variant"].agg(lambda v: set(v.fillna("")))
+    return sorted(family for family, variants in seen.items() if {a, b} <= variants)
+
+
 def _split(task: str, by: tuple[str, ...]) -> list[str]:
     if task == FAMILY_MEAN:
         return ["[bold]mean[/bold]"] + [""] * (len(by) - 1)
@@ -313,42 +322,45 @@ def tables(argv: list[str]) -> None:
         },
     )
 
-    valid = episodes[~invalid_mask(episodes)]
-    variants = valid.get("variant", pd.Series(dtype=str)).fillna("")
-    both = (
-        [
-            family
-            for family, seen in valid.assign(variant=variants).groupby("family")[
-                "variant"
-            ]
-            if {args.a, args.b} <= set(seen)
-        ]
-        if "family" in valid
-        else []
-    )
     with style.progress(console) as bar:
-        task = bar.add_task("bootstrap", total=2, stats="families")
+        groups = sorted(episodes["group"].unique())
+        task = bar.add_task("bootstrap", total=1 + len(groups), stats="families")
         families = family_table(
             episodes, by=by, metric_names=metric_names, reps=args.reps, seed=args.seed
         )
-        bar.advance(task)
-        differences = None
-        if both:
-            bar.update(task, stats="variants")
-            paired = episodes[episodes["family"].isin(both)]
-            differences = variant_differences(
-                paired,
-                a=args.a,
-                b=args.b,
-                metric_names=metric_names,
-                reps=args.reps,
-                seed=args.seed,
-            )
+        args.out.mkdir(parents=True, exist_ok=True)
+        written = [args.out / "families.csv"]
+        families.to_csv(written[0], index=False)
         bar.advance(task)
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    written = [args.out / "families.csv"]
-    families.to_csv(written[0], index=False)
+        paired, skipped = [], []
+        for group in groups:
+            bar.update(task, stats=f"variants · {group}")
+            found = paired_families(
+                episodes[episodes["group"] == group], args.a, args.b
+            )
+            if not found:
+                skipped.append(f"{group}: no family has both variants")
+            else:
+                try:
+                    paired.append(
+                        variant_differences(
+                            episodes[
+                                (episodes["group"] == group)
+                                & episodes["family"].isin(found)
+                            ],
+                            a=args.a,
+                            b=args.b,
+                            metric_names=metric_names,
+                            reps=args.reps,
+                            seed=args.seed,
+                        )
+                    )
+                except ValueError as error:
+                    skipped.append(str(error))
+            bar.advance(task)
+
+    differences = pd.concat(paired, ignore_index=True) if paired else None
     if differences is not None:
         written.append(args.out / "variants.csv")
         differences.to_csv(written[1], index=False)
@@ -412,13 +424,10 @@ def tables(argv: list[str]) -> None:
             f"{args.a} is better / worse than {args.b}[/dim]"
         )
 
-    if differences is None:
+    if skipped:
         console.print()
-        style.warning(
-            console,
-            f"no family has both {args.a!r} and {args.b!r} episodes; "
-            "variant differences skipped",
-        )
+        for reason in skipped:
+            style.warning(console, f"variant differences skipped for {reason}")
     console.print()
     style.saved(console, written)
     console.print(f"  [dim]Done in {time.perf_counter() - started:.1f}s[/dim]\n")

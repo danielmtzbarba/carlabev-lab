@@ -156,8 +156,26 @@ def test_tables_without_both_variants_skip_differences(runs, tmp_path, capsys):
     runs(["non_reactive"])
     report.tables(["--reps", "50"])
     out = capsys.readouterr().out
-    assert "variant differences skipped" in out
+    assert "variant differences skipped for s/bad: no family has both" in out
     assert not (tmp_path / "results" / "tables" / "variants.csv").exists()
+    assert (tmp_path / "results" / "tables" / "families.csv").exists()
+
+
+@pytest.mark.unit
+def test_one_group_without_a_variant_does_not_stop_the_others(runs, tmp_path, capsys):
+    runs(["non_reactive", "reactive"])
+    lone = tmp_path / "runs" / "s" / "lone" / "seed_0" / "episodes"
+    lone.mkdir(parents=True)
+    rows = list(episode_rows(0.7, 0, ["reactive"], np.random.default_rng(1)))
+    pd.DataFrame(rows).to_parquet(lone / "eval.parquet")
+    report.tables(["--reps", "50", "--metrics", "success"])
+    out = capsys.readouterr().out
+
+    variants = pd.read_csv(tmp_path / "results" / "tables" / "variants.csv")
+    assert set(variants["group"]) == {"s/good", "s/bad"}
+    assert "variant differences skipped for s/lone: no family has both" in out
+    families = pd.read_csv(tmp_path / "results" / "tables" / "families.csv")
+    assert "s/lone" in set(families["group"])
 
 
 @pytest.mark.unit
