@@ -1,0 +1,293 @@
+"""The evaluator copies the simulator's episode metrics (ENV-01 schema v1) into records."""
+
+from contextlib import closing
+from pathlib import Path
+
+import gymnasium as gym
+import numpy as np
+import pytest
+
+from carlabev_lab.envs.slots import SlotOptions
+from carlabev_lab.evaluation.episodes import Episode
+from carlabev_lab.evaluation.evaluator import evaluate
+from carlabev_lab.evaluation.storage import read_episodes, write_episodes
+
+
+def metrics(termination="success", infractions=(), min_ttc_s=None, version=1):
+    ttc = {"time_below_ttc_s": {"1.0": 0.2, "2.0": 0.9}}
+    if min_ttc_s is not None:
+        # The simulator leaves keys out instead of reporting None.
+        ttc |= {"min_ttc_s": min_ttc_s, "min_ttc_t_s": 4.5, "min_ttc_npc_id": "p:1"}
+    return {
+        "metrics_schema_version": version,
+        "outcome": {
+            "termination": termination,
+            "truncated": termination == "max_actions",
+            "duration_s": 12.5,
+        },
+        "progress": {
+            "route_length_m": 80.0,
+            "route_progress_m": 60.0,
+            "route_completion": 0.75,
+            "distance_driven_m": 64.0,
+            "distance_offroad_m": 3.0,
+        },
+        "infractions": [
+            {
+                "type": kind,
+                "t_s": 1.0,
+                "step": 10,
+                "ego_speed_mps": 5.0,
+                "ego_pos_m": [0.0, 0.0],
+            }
+            for kind in infractions
+        ],
+        "ttc": ttc,
+        "comfort": {
+            "lon_accel_min": -3.0,
+            "lon_accel_max": 2.0,
+            "abs_lat_accel_max": 1.0,
+            "abs_yaw_rate_max": 0.3,
+            "abs_yaw_accel_max": 0.5,
+            "abs_lon_jerk_max": 2.0,
+            "abs_jerk_mag_max": 2.5,
+        },
+    }
+
+
+def script(steps, episode_metrics, hazard=None, scene_key="k"):
+    summary = {
+        "termination": episode_metrics["outcome"]["termination"],
+        "return": 1.5,
+        "length": steps,
+        "metrics": episode_metrics,
+        "scene_descriptor": {
+            "scene_key": scene_key,
+            "scene_seed": 11,
+            "route_seed": 12,
+            "traffic_seed": 13,
+        },
+    }
+    if hazard is not None:
+        summary["hazard"] = hazard
+    truncated = episode_metrics["outcome"]["truncated"]
+    return {
+        "scene": "jaywalk",
+        "script": {"steps": steps, "truncated": truncated, "summary": summary},
+    }
+
+
+class ScriptedEnv(gym.Env):
+    """Plays episodes whose length and final `episode_info` come from reset options."""
+
+    observation_space = gym.spaces.Box(0.0, 1.0, (1,), np.float32)
+    action_space = gym.spaces.Discrete(2)
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        idle = {"steps": 1, "truncated": True, "summary": {}}
+        self.script = (options or {}).get("script", idle)
+        self.t = 0
+        key = self.script["summary"].get("scene_descriptor", {}).get("scene_key", "")
+        return np.zeros(1, np.float32), {"scene_descriptor": {"scene_key": key}}
+
+    def step(self, action):
+        self.t += 1
+        if self.t < self.script["steps"]:
+            return np.zeros(1, np.float32), 0.0, False, False, {}
+        truncated = self.script["truncated"]
+        info = {"episode_info": self.script["summary"]}
+        return np.zeros(1, np.float32), 0.0, not truncated, truncated, info
+
+
+class Idle:
+    policy_id = "idle"
+    mode = "deterministic"
+
+    def reset(self, mask):
+        pass
+
+    def act(self, obs, info):
+        return np.zeros(len(obs), dtype=np.int64)
+
+
+def vector(num_envs):
+    return gym.vector.SyncVectorEnv(
+        [lambda i=i: SlotOptions(ScriptedEnv(), i) for i in range(num_envs)],
+        autoreset_mode=gym.vector.AutoresetMode.DISABLED,
+    )
+
+
+def run(episodes, num_envs=2):
+    with closing(vector(num_envs)) as envs:
+        records = evaluate(
+            Idle(), envs, episodes, run_id="r", seed=0, checkpoint_step=100
+        )
+        return sorted(records, key=lambda r: r.episode)
+
+
+def episode(index, options, variant=""):
+    return Episode(index, "0:catalog", seed=index, options=options, variant=variant)
+
+
+HAZARD = {
+    "npc_id": "p:1",
+    "trigger_mode": "reactive",
+    "fired": True,
+    "trigger_t_s": 3.5,
+}
+
+
+@pytest.mark.unit
+def test_records_copy_simulator_metrics():
+    episodes = [
+        episode(0, script(3, metrics(), hazard=HAZARD, scene_key="a")),
+        episode(
+            1,
+            script(
+                5,
+                metrics(
+                    "collision",
+                    infractions=["red_light", "red_light", "collision_pedestrian"],
+                    min_ttc_s=0.4,
+                ),
+                scene_key="b",
+            ),
+            variant="non_reactive",
+        ),
+        episode(2, script(2, metrics("max_actions"), scene_key="c")),
+    ]
+
+    first, second, third = run(episodes)
+
+    assert first.termination == "success" and first.terminated and not first.truncated
+    assert first.route_length_m == 80.0
+    assert first.route_completion == 0.75
+    assert first.route_progress_m == 60.0
+    assert first.distance_driven_m == 64.0
+    assert first.distance_offroad_m == 3.0
+    assert first.duration_s == 12.5
+    assert first.metrics_schema_version == 1
+    assert first.infractions == {}
+    assert first.comfort["lon_accel_min"] == -3.0
+    assert first.ttc == {
+        "min_ttc_s": None,
+        "min_ttc_t_s": None,
+        "time_below_1.0s": 0.2,
+        "time_below_2.0s": 0.9,
+    }
+    assert first.hazard == {
+        "npc_id": "p:1",
+        "trigger_mode": "reactive",
+        "fired": True,
+        "trigger_t_s": 3.5,
+    }
+    assert first.variant == "reactive"
+    assert first.seeds == {
+        "scene_seed": 11,
+        "route_seed": 12,
+        "traffic_seed": 13,
+        "variation_seed": None,
+    }
+    assert first.scene_key == "a" and first.scenario == "jaywalk"
+
+    assert second.infractions == {"red_light": 2, "collision_pedestrian": 1}
+    assert second.ttc["min_ttc_s"] == 0.4
+    assert second.hazard == {}
+    assert second.variant == "non_reactive"
+
+    assert third.termination == "max_actions" and third.truncated
+
+
+@pytest.mark.unit
+def test_missing_or_unknown_metrics_schema_is_an_error():
+    with pytest.raises(ValueError, match="schema 2"):
+        run([episode(0, script(1, metrics(version=2)))], num_envs=1)
+
+    no_metrics = script(1, metrics())
+    del no_metrics["script"]["summary"]["metrics"]
+    with pytest.raises(ValueError, match="schema None"):
+        run([episode(0, no_metrics)], num_envs=1)
+
+
+@pytest.mark.unit
+def test_new_fields_round_trip_through_parquet(tmp_path):
+    records = run(
+        [
+            episode(0, script(2, metrics(), hazard=HAZARD)),
+            episode(1, script(3, metrics("collision", ["collision_vehicle"], 0.4))),
+        ]
+    )
+    path = tmp_path / "eval.parquet"
+    write_episodes(path, records)
+    frame = read_episodes(path)
+
+    assert frame["infraction/collision_vehicle"].tolist() == [0, 1]
+    assert frame["distance_offroad_m"].tolist() == [3.0, 3.0]
+    assert frame["hazard/fired"].tolist()[0] is True
+    assert frame["seeds/scene_seed"].tolist() == [11, 11]
+    assert np.isnan(frame["ttc/min_ttc_s"].tolist()[0])
+    assert frame["ttc/min_ttc_s"].tolist()[1] == 0.4
+
+
+class Recording(gym.vector.VectorWrapper):
+    """Keeps the raw `episode_info` of every slot that finishes."""
+
+    def __init__(self, env):
+        super().__init__(env)
+        self.finished = []
+
+    def step(self, actions):
+        obs, reward, terminated, truncated, info = self.env.step(actions)
+        for slot in np.flatnonzero(np.asarray(terminated) | np.asarray(truncated)):
+            self.finished.append((slot, info["episode_info"]))
+        return obs, reward, terminated, truncated, info
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_records_equal_what_the_simulator_reports(monkeypatch, tmp_path):
+    from typing import get_args
+
+    from CarlaBEV.contracts.info import InfractionType
+
+    from carlabev_lab.config.loader import load_studies
+    from carlabev_lab.envs.factory import build_vector_env
+    from carlabev_lab.evaluation.episodes import episode_list
+    from carlabev_lab.metrics.driving_score import NOT_PENALISED, PENALTIES_V1
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "assets").symlink_to(root / "assets", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    spec = load_studies(root / "configs" / "studies")["high_risk"]["exp_4"]
+    env = spec.env.model_copy(update={"vector": "sync", "max_episode_duration_s": 3.0})
+    episodes = episode_list(spec.eval.protocols, count=4)
+
+    with closing(
+        Recording(build_vector_env(env, num_envs=2, seed=0, evaluation=True))
+    ) as envs:
+        records = list(
+            evaluate(Idle(), envs, episodes, run_id="r", seed=0, checkpoint_step=0)
+        )
+        raw = envs.finished
+
+    assert len(records) == len(raw) == 4
+    for record, (slot, summary) in zip(records, raw, strict=True):
+        metrics = summary["metrics"]
+        assert record.termination == metrics["outcome"]["termination"][slot]
+        assert record.duration_s == metrics["outcome"]["duration_s"][slot]
+        for name in (
+            "route_length_m",
+            "route_progress_m",
+            "route_completion",
+            "distance_driven_m",
+            "distance_offroad_m",
+        ):
+            assert getattr(record, name) == metrics["progress"][name][slot]
+        for name, values in metrics["comfort"].items():
+            if not name.startswith("_"):
+                assert record.comfort[name] == values[slot]
+        events = metrics["infractions"][slot]
+        assert sum(record.infractions.values()) == len(events)
+    assert set(PENALTIES_V1) | NOT_PENALISED == set(get_args(InfractionType))

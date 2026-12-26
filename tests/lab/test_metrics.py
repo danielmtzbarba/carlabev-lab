@@ -13,7 +13,8 @@ from carlabev_lab.metrics.driving_score import driving_score
         ({}, 0.8),
         ({"collision_pedestrian": 1}, 0.8 * 0.5),
         ({"red_light": 1, "collision_vehicle": 1}, 0.8 * 0.7 * 0.6),
-        ({"timeout": 1}, 0.8),
+        ({"collision_layout": 1}, 0.8 * 0.65),
+        ({"offroad_termination": 1}, 0.8),
     ],
 )
 def test_driving_score(infractions, expected):

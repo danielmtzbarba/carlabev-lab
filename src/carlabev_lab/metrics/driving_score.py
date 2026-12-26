@@ -1,16 +1,18 @@
 """CARLA Leaderboard style: route completion times a penalty per infraction.
 
-A time limit, leaving the road and leaving the route carry no coefficient: they
-end the episode, which already caps route completion.
+Infraction names are the simulator's ``InfractionType`` values. Leaving the
+route and an off-road termination carry no coefficient: they end the episode,
+which already caps route completion. A time limit is an outcome, not an
+infraction.
 """
 
 PENALTIES_V1 = {
     "collision_pedestrian": 0.50,
     "collision_vehicle": 0.60,
-    "collision_static": 0.65,
+    "collision_layout": 0.65,
     "red_light": 0.70,
 }
-NOT_PENALISED = {"timeout", "off_road", "out_of_bounds"}
+NOT_PENALISED = {"route_deviation", "offroad_termination"}
 
 
 def driving_score(

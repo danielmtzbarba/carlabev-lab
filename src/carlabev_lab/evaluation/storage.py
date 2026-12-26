@@ -8,7 +8,13 @@ import pandas as pd
 
 from carlabev_lab.core.records import EpisodeRecord
 
-NESTED = {"infractions": "infraction/", "comfort": "comfort/"}
+NESTED = {
+    "infractions": "infraction/",
+    "comfort": "comfort/",
+    "ttc": "ttc/",
+    "hazard": "hazard/",
+    "seeds": "seeds/",
+}
 
 
 def flatten(record: EpisodeRecord) -> dict:
