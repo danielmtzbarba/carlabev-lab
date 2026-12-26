@@ -462,9 +462,19 @@ def probability_of_improvement(
     """
     sign = 1.0 if higher_is_better(metric) else -1.0
     runs = per_run(episodes, task_key)
-    x, y = (sign * _matrix(runs[runs["group"] == g], metric) for g in (a, b))
-    if x.shape[1] != y.shape[1]:
-        raise ValueError(f"{a!r} and {b!r} need results on the same strata")
+    pair = [runs[runs["group"] == group] for group in (a, b)]
+    for group, group_runs in zip((a, b), pair, strict=True):
+        if group_runs.empty:
+            raise ValueError(f"No valid episodes for group {group!r}")
+    strata = [set(group_runs["task"]) for group_runs in pair]
+    if strata[0] != strata[1]:
+        only_a, only_b = sorted(strata[0] - strata[1]), sorted(strata[1] - strata[0])
+        raise ValueError(
+            f"{a!r} and {b!r} need results on the same strata; "
+            f"only in {a!r}: {only_a}, only in {b!r}: {only_b}"
+        )
+    # Same strata, so the columns (sorted by label) line up.
+    x, y = (sign * _matrix(group_runs, metric) for group_runs in pair)
     if np.isnan(x).any() or np.isnan(y).any():
         return float("nan"), float("nan"), float("nan")
     low, high = _improvement_interval(x, y, reps=reps, seed=seed)

@@ -600,3 +600,17 @@ def test_iqm_and_mean_intervals_match_rliable():
     assert (ours["ci_low"], ours["ci_high"]) == pytest.approx(
         (intervals["m"][0, 0], intervals["m"][1, 0]), abs=0.03
     )
+
+
+@pytest.mark.unit
+def test_probability_of_improvement_needs_the_same_strata():
+    frame = pd.DataFrame(
+        runs_of("a", "jaywalk", "", [8, 9])
+        + runs_of("a", "lead_brake", "", [8, 9])
+        + runs_of("b", "jaywalk", "", [2, 3])
+        + runs_of("b", "rdm", "", [2, 3])
+    )
+    with pytest.raises(ValueError, match=r"only in 'a': \['s/lead_brake//'\]"):
+        probability_of_improvement(frame, "a", "b", reps=10)
+    with pytest.raises(ValueError, match="No valid episodes for group 'c'"):
+        probability_of_improvement(frame, "a", "c", reps=10)
