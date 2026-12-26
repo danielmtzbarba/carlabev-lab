@@ -68,7 +68,7 @@ from carlabev_lab.envs.scene_builder import (
     verify_strict_replay,
 )
 from carlabev_lab.evaluation.storage import read_episodes
-from carlabev_lab.metrics.aggregate import summarise, summarize_eval_records
+from carlabev_lab.metrics.aggregate import RATES, summarise, summarize_eval_records
 from carlabev_lab.policies.actor import load_policy
 from carlabev_lab.tracking.provenance import collect_provenance, write_provenance
 from carlabev_lab.tracking.run import RunDirectory
@@ -1305,7 +1305,9 @@ def _check_eval(
             ],
             ignore_index=True,
         )
-        table = summarise(agg_input, reps=1000, seed=0)
+        # Rates are always defined; collisions per km is NaN for a run that
+        # drove no distance (e.g. a policy standing still), which is not a failure.
+        table = summarise(agg_input, metric_names=RATES, reps=1000, seed=0)
         progress.update(task, completed=len(configs) + 1, stats="done")
     rliable_ok = bool(
         not table.empty

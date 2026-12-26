@@ -624,3 +624,16 @@ def test_probability_of_improvement_needs_the_same_strata():
         probability_of_improvement(frame, "a", "b", reps=10)
     with pytest.raises(ValueError, match="No valid episodes for group 'c'"):
         probability_of_improvement(frame, "a", "c", reps=10)
+
+
+@pytest.mark.unit
+def test_rates_are_defined_for_a_policy_that_never_moves():
+    """drl validate's rliable check relies on this (collisions per km is NaN)."""
+    from carlabev_lab.metrics.aggregate import RATES
+
+    still = pd.DataFrame(episodes("a", [0, 0])).assign(
+        distance_driven_m=0.0, termination="max_actions"
+    )
+    still["infraction/collision_vehicle"] = 0
+    table = summarise(still, metric_names=RATES, reps=50)
+    assert table[["mean", "iqm", "ci_low", "ci_high"]].notna().all().all()
