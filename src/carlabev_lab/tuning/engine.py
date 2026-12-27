@@ -9,15 +9,22 @@ seeds unpruned. The trial's value is the mean of the seeds' final objective.
 
 import math
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 import optuna
 
 from carlabev_lab.config.spec import TuningSpec
+from carlabev_lab.tuning.liveness import ENDED, Heartbeat, Liveness, reap_stale, requeue
 from carlabev_lab.tuning.space import suggest
 
 FINISHED = (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)
+
+
+class StopWorker(Exception):
+    """The worker was asked to stop (e.g. SIGTERM from Slurm): its running
+    trial is failed and its parameters queued again for another worker."""
 
 
 @dataclass(frozen=True)
@@ -64,13 +71,21 @@ def run_trials(
     *,
     first_seed: int,
     max_trials: int | None = None,
+    liveness: Liveness | None = None,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> None:
     """Run trials until the study has ``tuning.trials`` finished ones (complete
     or pruned, counted over every worker), or this worker has run
-    ``max_trials``. Trials left running by a killed job do not count."""
+    ``max_trials``.
+
+    With ``liveness``, each trial keeps a heartbeat, and before every trial the
+    worker fails and re-queues (once) trials whose heartbeat went stale. A trial
+    interrupted by `StopWorker`, Ctrl-C, or any error while ``stopping()`` is
+    true (e.g. environment workers killed by the same signal) is failed and its
+    parameters queued again."""
     seeds = [first_seed + i for i in range(tuning.seeds_per_trial)]
 
-    def objective(trial: optuna.Trial) -> float:
+    def seeds_of(trial: optuna.Trial) -> float:
         params = suggest(trial, tuning.space)
         trial.set_user_attr("params", params)
         trial.set_user_attr("seeds", seeds)
@@ -87,6 +102,23 @@ def run_trials(
             trial.set_user_attr("values", values)
         return sum(values) / len(values)
 
+    def objective(trial: optuna.Trial) -> float:
+        if liveness is not None:
+            reap_stale(study, liveness)
+        beat = Heartbeat(liveness, trial.number) if liveness else nullcontext()
+        with beat:
+            try:
+                return seeds_of(trial)
+            except optuna.TrialPruned:
+                raise
+            except BaseException as error:
+                if isinstance(error, StopWorker | KeyboardInterrupt) or stopping():
+                    trial.set_user_attr(ENDED, "interrupted")
+                    requeue(study, study.get_trials(deepcopy=False)[trial.number])
+                raise
+
+    if liveness is not None:
+        reap_stale(study, liveness)
     stop = optuna.study.MaxTrialsCallback(tuning.trials, states=FINISHED)
     finished = sum(1 for t in study.get_trials(deepcopy=False) if t.state in FINISHED)
     if finished >= tuning.trials:
