@@ -293,7 +293,7 @@ def test_state_round_trips_and_resumes_identically():
 
 @pytest.mark.unit
 def test_paper_observation_sizes():
-    space = gym.spaces.Box(0.0, 1.0, (28, 96, 96), np.float32)  # 4 x 7-class
+    space = gym.spaces.Box(0.0, 1.0, (28, 128, 128), np.float32)  # 4 x 7-class
     buffer = ReplayBuffer(
         14 * 10,
         14,
@@ -302,8 +302,8 @@ def test_paper_observation_sizes():
         frame_stack=4,
         rng=np.random.default_rng(),
     )
-    assert buffer.frame_shape == (7, 96, 96)
-    assert buffer.frame_bytes == 7 * 96 * 96 // 8  # 8,064 bytes per frame
+    assert buffer.frame_shape == (7, 128, 128)
+    assert buffer.frame_bytes == 7 * 128 * 128 // 8  # 14,336 bytes per frame
     assert buffer.capacity == 140 and len(buffer) == 0
 
 

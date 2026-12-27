@@ -8,7 +8,7 @@ import yaml
 from CarlaBEV.envs import make_env
 
 from carlabev_lab.config.loader import load_studies
-from carlabev_lab.config.spec import RunSpec, WrapperRef
+from carlabev_lab.config.spec import EnvSpec, RunSpec, WrapperRef
 from carlabev_lab.envs.factory import build_vector_env, run_config
 from carlabev_lab.envs.protocols import build_protocol
 
@@ -55,6 +55,31 @@ def headless(monkeypatch, tmp_path):
 
 def specs():
     return load_studies(ROOT / "configs" / "studies")
+
+
+@pytest.mark.unit
+def test_default_observation_size_is_the_simulators():
+    from CarlaBEV.config import EnvConfig
+
+    assert EnvSpec.model_fields["obs_size"].default == tuple(
+        EnvConfig.model_fields["obs_size"].default
+    )
+
+
+# Experiments that change the observation size on purpose (none so far).
+OTHER_OBSERVATION_SIZES: set[tuple[str, str]] = set()
+
+
+@pytest.mark.unit
+def test_every_study_observes_the_native_raster_unless_listed():
+    native = tuple(EnvSpec.model_fields["obs_size"].default)
+    other = {
+        (study, name)
+        for study, experiments in specs().items()
+        for name, spec in experiments.items()
+        if tuple(spec.env.obs_size) != native
+    }
+    assert other == OTHER_OBSERVATION_SIZES
 
 
 @pytest.mark.integration

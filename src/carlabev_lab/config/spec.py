@@ -36,7 +36,10 @@ class EnvSpec(Spec):
     fps: int = 60
     obs_mode: str = "bev_semantic"
     semantic_mask_ch: str = "7-class"
-    obs_size: tuple[int, int] = (96, 96)
+    obs_size: tuple[int, int] = (128, 128)
+    """The simulator's native raster (0.5 m per pixel): no resampling, so small
+    classes such as pedestrians are never lost. Kept equal to the simulator's
+    default by a test."""
     frame_stack: int = 4
     temporal_fusion_mode: str = "stack"
     fov_masked: bool = True

@@ -132,19 +132,21 @@ env:
         scale: 1.0
 ```
 
-Channel counts emitted by the simulator at `frame_stack=4` and `obs_size=[96, 96]` (the encoder sizes its linear layer from `observation_space.shape` and fixes input scaling from `observation_space.high` at construction):
+Channel counts emitted by the simulator at `frame_stack=4` and the default `obs_size=[128, 128]`, the native raster at 0.5 m per pixel (smaller sizes resample the semantic classes). The encoder sizes its linear layer from `observation_space.shape` and fixes input scaling from `observation_space.high` at construction:
 
 | `obs_mode` | `semantic_mask_ch` | `temporal_fusion_mode` | Shape (`C, H, W`) | Dtype / range |
 | --- | --- | --- | --- | --- |
-| `bev_rgb` | — | `stack` | `(4, 96, 96)` | `uint8` `[0, 255]` |
-| `bev_semantic` | `binary` | `stack` | `(4, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `2-class` | `stack` | `(8, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `4-class` | `stack` | `(16, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `5-class` | `stack` | `(20, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `6-class` | `stack` | `(24, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `7-class` | `stack` | `(28, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `6-class` | `vehicle_temporal` | `(8, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `6-class` | `vehicle_weighted` | `(6, 96, 96)` | `float32` `[0, 1]` |
+| `bev_rgb` | — | `stack` | `(4, 128, 128)` | `uint8` `[0, 255]` |
+| `bev_semantic` | `binary` | `stack` | `(4, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `2-class` | `stack` | `(8, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `4-class` | `stack` | `(16, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `5-class` | `stack` | `(20, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `stack` | `(24, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `7-class` | `stack` | `(28, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `vehicle_temporal` | `(8, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `vehicle_weighted` | `(6, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `7-class` | `vehicle_temporal` | `(9, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `7-class` | `vehicle_weighted` | `(7, 128, 128)` | `float32` `[0, 1]` |
 
 ## Action spaces and seeds
 
