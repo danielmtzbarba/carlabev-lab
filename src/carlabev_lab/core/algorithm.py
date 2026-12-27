@@ -30,6 +30,8 @@ class Algorithm(Protocol):
     """One learner. The runner owns evaluation, checkpoints, logging and pruning."""
 
     Params: ClassVar[type[BaseModel]]
+    action_spaces: ClassVar[tuple[str, ...]]
+    """Final action spaces the learner supports: "discrete", "continuous"."""
     global_step: int
 
     def __init__(self, params: BaseModel, context: TrainContext) -> None: ...

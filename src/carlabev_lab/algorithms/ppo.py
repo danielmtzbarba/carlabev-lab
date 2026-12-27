@@ -75,6 +75,7 @@ def _explained_variance(y_pred: np.ndarray, y_true: np.ndarray) -> float:
 @ALGORITHMS.register("ppo")
 class PPO:
     Params = Params
+    action_spaces = ("discrete", "continuous")
 
     def __init__(self, params: Params, context: TrainContext):
         self.params = params

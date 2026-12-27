@@ -4,3 +4,6 @@ from carlabev_lab.core.algorithm import Algorithm
 from carlabev_lab.core.registry import Registry
 
 ALGORITHMS: Registry[type[Algorithm]] = Registry("algorithm")
+
+# Importing the package registers every learner (after ALGORITHMS exists).
+from carlabev_lab.algorithms import dqn, ppo, sac, sac_discrete  # noqa: E402, F401

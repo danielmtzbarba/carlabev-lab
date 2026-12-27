@@ -3,7 +3,7 @@ from pathlib import Path
 
 import yaml
 
-from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401  (registers ppo)
+from carlabev_lab.algorithms import ALGORITHMS
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.envs.actions import final_action_space
@@ -31,9 +31,14 @@ def check(spec: RunSpec) -> list[str]:
     env_config(spec.env)
     algorithm = ALGORITHMS.get(spec.algorithm.name)
     params = algorithm.Params.model_validate(spec.algorithm.params)
+    kind, size = final_action_space(spec.env)
+    if kind not in algorithm.action_spaces:
+        raise ValueError(
+            f"{spec.algorithm.name} needs a {' or '.join(algorithm.action_spaces)} "
+            f"action space; this one is {kind} ({size} after wrappers)"
+        )
     head = getattr(params, "continuous_head", None)
     if head is not None:
-        kind, size = final_action_space(spec.env)
         if head == "beta" and kind != "continuous":
             raise ValueError("continuous_head=beta needs a continuous action space")
         if head == "squashed_gaussian" and kind == "continuous" and size != 3:

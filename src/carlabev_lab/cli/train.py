@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 import yaml
 
-from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401  (registers ppo)
+from carlabev_lab.algorithms import ALGORITHMS
 from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
 from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
 from carlabev_lab.config.loader import load_studies

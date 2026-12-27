@@ -75,6 +75,7 @@ def td_targets(
 @ALGORITHMS.register("dqn")
 class DQN(OffPolicy):
     Params = Params
+    action_spaces = ("discrete",)
 
     def build(self) -> None:
         p = self.params

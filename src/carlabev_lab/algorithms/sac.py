@@ -58,6 +58,7 @@ def soft_targets(
 @ALGORITHMS.register("sac")
 class SAC(OffPolicy):
     Params = Params
+    action_spaces = ("continuous",)
 
     def build(self) -> None:
         p = self.params

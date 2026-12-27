@@ -50,6 +50,7 @@ def discrete_soft_targets(
 @ALGORITHMS.register("sac_discrete")
 class SACDiscrete(sac.SAC):
     Params = Params
+    action_spaces = ("discrete",)
 
     def build(self) -> None:
         p = self.params
