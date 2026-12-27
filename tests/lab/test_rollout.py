@@ -154,7 +154,11 @@ def test_rolling_windows_round_trip_and_old_checkpoints_load():
     assert restored.state_dict() == state
     assert restored.metrics() == tracker.metrics()
 
+
+@pytest.mark.unit
+def test_a_checkpoint_with_only_some_windows_reports_what_it_has():
+    """Checkpoints written before the other windows existed hold only `returns`."""
     old = EpisodeTracker(2)
-    old.load_state_dict({"returns": [1.0, 3.0]})  # written before the other windows
+    old.load_state_dict({"returns": [1.0, 3.0]})
     assert old.mean_return() == 2.0
-    assert list(old.route_completions) == []
+    assert old.metrics() == {"episode/return": 2.0}

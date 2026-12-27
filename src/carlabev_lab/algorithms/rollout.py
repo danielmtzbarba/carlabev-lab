@@ -19,6 +19,15 @@ _ROLLING = (
     "timeouts",
     "route_completions",
 )
+# (metric name, rolling window), in the order the metrics are reported.
+_EPISODE_METRICS = (
+    ("return", "returns"),
+    ("length", "lengths"),
+    ("success_rate", "successes"),
+    ("collision_rate", "collisions"),
+    ("timeout_rate", "timeouts"),
+    ("route_completion", "route_completions"),
+)
 
 
 def slot_value(mapping: dict | None, key: str, slot: int, default=None):
@@ -129,18 +138,11 @@ class EpisodeTracker:
             metrics["cache/resets"] = float(self.resets)
         if self.cache_observed > 0:
             metrics["cache/hit_rate"] = self.cache_hits / self.cache_observed
-        if self.returns:
-            metrics["episode/return"] = self.mean_return()
-            metrics["episode/length"] = sum(self.lengths) / len(self.lengths)
-            metrics["episode/success_rate"] = sum(self.successes) / len(self.successes)
-            metrics["episode/collision_rate"] = sum(self.collisions) / len(
-                self.collisions
-            )
-            metrics["episode/timeout_rate"] = sum(self.timeouts) / len(self.timeouts)
-        if self.route_completions:
-            metrics["episode/route_completion"] = sum(self.route_completions) / len(
-                self.route_completions
-            )
+        # Each window on its own: a restored checkpoint may fill only some of them.
+        for name, window in _EPISODE_METRICS:
+            values = getattr(self, window)
+            if values:
+                metrics[f"episode/{name}"] = sum(values) / len(values)
         return metrics
 
     def state_dict(self) -> dict[str, list]:
