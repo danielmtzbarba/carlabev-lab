@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import gymnasium as gym
@@ -375,3 +376,87 @@ def test_verification_covers_the_first_steps_only_unless_asked_for_always():
     for steps in (6, None):
         with pytest.raises(ValueError):
             run(verify_steps=steps)
+
+
+@pytest.mark.unit
+def test_saved_state_is_tensors_sharing_memory_and_round_trips_through_torch_save(
+    tmp_path,
+):
+    """Tensors serialize without pickling their bytes: a numpy array over 4 GiB
+    cannot be pickled with torch.save's default protocol."""
+    import torch
+
+    stream = Stream(2, 3, (2, 3, 3), seed=12)
+    buffer = buffer_for(stream, capacity=2 * 30)
+    _, obs = fill(buffer, stream, 40)
+    buffer.cut(obs)
+    state = buffer.state_dict()
+    arrays = {
+        k: v for k, v in state.items() if k not in ("version", "config", "written")
+    }
+    assert all(torch.is_tensor(v) and v.device.type == "cpu" for v in arrays.values())
+    # Views, not copies: checkpoints do not duplicate the buffer in memory.
+    assert state["frames"].data_ptr() == buffer.frames.__array_interface__["data"][0]
+
+    torch.save({"replay": state}, tmp_path / "last.pt")
+    loaded = torch.load(tmp_path / "last.pt", map_location="cpu", weights_only=False)
+    restored = buffer_for(Stream(2, 3, (2, 3, 3), seed=0), capacity=2 * 30)
+    restored.load_state_dict(loaded["replay"])
+    for name in (
+        "frames",
+        "actions",
+        "rewards",
+        "terminated",
+        "boundary",
+        "episode_start",
+    ):
+        assert np.array_equal(getattr(restored, name), getattr(buffer, name))
+    assert restored.finals.keys() == buffer.finals.keys()
+
+    as_arrays = {k: v.numpy() if torch.is_tensor(v) else v for k, v in state.items()}
+    again = buffer_for(Stream(2, 3, (2, 3, 3), seed=0), capacity=2 * 30)
+    again.load_state_dict(as_arrays)  # numpy arrays are accepted too
+    assert np.array_equal(again.frames, buffer.frames)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    os.environ.get("LAB_LARGE_TESTS") != "1",
+    reason="needs ~13 GiB of RAM and ~5 GiB of disk; set LAB_LARGE_TESTS=1",
+)
+def test_a_replay_over_4_gib_checkpoints_and_restores(tmp_path):
+    """300k frames at 7 x 128 x 128 bits: 4.01 GiB of frames, past the size at
+    which a pickled numpy array fails."""
+    import torch
+
+    from carlabev_lab.training.callbacks import _save
+
+    space = gym.spaces.Box(0.0, 1.0, (28, 128, 128), np.float32)
+
+    def buffer():
+        return ReplayBuffer(
+            300_000,
+            14,
+            space,
+            gym.spaces.Discrete(30),
+            frame_stack=4,
+            rng=np.random.default_rng(0),
+            verify_steps=0,
+        )
+
+    full = buffer()
+    full.frames[:] = np.random.default_rng(0).integers(
+        0, 256, full.frame_bytes, dtype=np.uint8
+    )
+    full.written = full.rows  # a full ring, as after 300k environment steps
+    assert full.frames.nbytes > 4 * 2**30
+    _save({"replay": full.state_dict()}, tmp_path / "last.pt")
+
+    restored = buffer()
+    restored.load_state_dict(
+        torch.load(tmp_path / "last.pt", map_location="cpu", weights_only=False)[
+            "replay"
+        ]
+    )
+    assert np.array_equal(restored.frames, full.frames)
+    assert restored.written == full.written

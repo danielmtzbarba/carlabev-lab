@@ -30,6 +30,7 @@ learner that owns the generator saves its state.
 from typing import Literal
 
 import numpy as np
+import torch
 
 Encoding = Literal["bits", "uint8"]
 STATE_VERSION = 1
@@ -59,6 +60,14 @@ def observation_encoding(space) -> Encoding:
         f"Replay stores binary or uint8 observations losslessly; got {dtype} "
         f"in [{space.low.min()}, {space.high.max()}]"
     )
+
+
+def _numpy(value) -> np.ndarray:
+    """A saved array as numpy, whether it was stored as a tensor (on any
+    device) or as an array."""
+    if torch.is_tensor(value):
+        return value.detach().cpu().numpy()
+    return np.asarray(value)
 
 
 class ReplayBuffer:
@@ -381,7 +390,13 @@ class ReplayBuffer:
         }
 
     def state_dict(self) -> dict:
-        """The stored transitions; every episode must have been ``cut`` first."""
+        """The stored transitions; every episode must have been ``cut`` first.
+
+        Arrays are returned as CPU tensors sharing the buffer's memory (no copy
+        of several GiB): `torch.save` writes tensors directly, while a numpy
+        array over 4 GiB cannot be pickled with its default protocol. Save the
+        state before the buffer changes again.
+        """
         if not self._fresh.all():
             raise RuntimeError(
                 "Cut the running episodes before saving the replay buffer: a saved "
@@ -393,9 +408,11 @@ class ReplayBuffer:
             "version": STATE_VERSION,
             "config": self._config(),
             "written": self.written,
-            **{name: getattr(self, name)[:filled].copy() for name in _ARRAYS},
-            "final_keys": keys,
-            "final_frames": (
+            **{
+                name: torch.from_numpy(getattr(self, name)[:filled]) for name in _ARRAYS
+            },
+            "final_keys": torch.from_numpy(keys),
+            "final_frames": torch.from_numpy(
                 np.stack([self.finals[int(k)] for k in keys])
                 if len(keys)
                 else np.zeros((0, self.frame_bytes), np.uint8)
@@ -414,12 +431,12 @@ class ReplayBuffer:
             )
         filled = min(state["written"], self.rows)
         for name in _ARRAYS:
-            getattr(self, name)[:filled] = state[name]
+            getattr(self, name)[:filled] = _numpy(state[name])
         self.written = int(state["written"])
         self.finals = {
             int(key): frame.copy()
             for key, frame in zip(
-                state["final_keys"], state["final_frames"], strict=True
+                _numpy(state["final_keys"]), _numpy(state["final_frames"]), strict=True
             )
         }
         self._reset_slots()

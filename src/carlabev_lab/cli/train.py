@@ -101,8 +101,10 @@ def main(argv: list[str]) -> None:
         episodes = JsonLinesTable(run.episodes / "train.jsonl")
         metrics_sink = JsonLines(run.root / "metrics.jsonl")
         if args.resume:
+            # Loaded to the CPU: a replay memory of several GiB must not pass
+            # through the GPU; `restore` puts each network on its device.
             state = torch.load(
-                run.checkpoints / "last.pt", map_location=device, weights_only=False
+                run.checkpoints / "last.pt", map_location="cpu", weights_only=False
             )
             algorithm.restore(state)
             episodes.truncate(algorithm.global_step)
