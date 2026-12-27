@@ -181,6 +181,61 @@ EXPERIMENTS="$(uv run --locked python tools/action_trainer_ablation.py --names)"
 SEEDS="10000 10001 10002 10003 10004" sbatch --array=0-239 infra/slurm/train_array.sh
 ```
 
+## Off-policy learners
+
+Three learners share one off-policy loop (`algorithms/off_policy.py`) and a compact replay memory (`algorithms/replay.py`):
+
+| Algorithm | Action space | Policy | Evaluation (`policy_mode: deterministic`) |
+| --- | --- | --- | --- |
+| `dqn` | discrete | ε-greedy on Q-values; Double-DQN target by default (`double_q`) | argmax Q |
+| `sac` | bounded continuous (e.g. `Continuous2D`) | tanh-squashed Gaussian, twin critics, tuned entropy weight α | squashed mean |
+| `sac_discrete` | discrete | categorical, twin critics, tuned α; expectations over actions are exact | most probable action |
+
+`drl config validate` refuses a learner paired with an action space it does not support (after wrappers). The `off_policy_baselines` study runs all three on the navigation library.
+
+**The shared loop.**
+
+- Every vector step counts `num_envs` environment steps, as for PPO.
+- Actions are uniformly random for the first `learning_starts` environment steps. After that, the loop runs `gradient_steps` updates per `train_every_env_steps` environment steps. The ratio is tracked with integers, so it is exact and survives a resume.
+- Targets drop the bootstrap only where an episode terminated. Time limits and the restarts made at checkpoints keep it.
+- With `reward: clip` (the default, as for PPO), rewards are clipped to [−1, 1] when sampled; the replay keeps raw rewards.
+
+**Replay.**
+
+- Only the newest frame of each step is stored: bit-packed for semantic masks, raw bytes for images. Frame stacks are rebuilt on sampling and never cross an episode start. `drl train` passes the study's frame stack. Fused temporal modes are stored whole.
+- For the first `verify_steps` vector steps, each insert checks that storage is lossless (binary values, one-frame shifts, reset padding) and raises otherwise.
+- A 4 × 7-class 128 × 128 observation stores 14,336 bytes per step, so `buffer_frames: 500000` is about 6.7 GiB.
+- On a GPU, sampled frames are moved encoded (about 8× less data) and decoded there.
+
+**Checkpoints.**
+
+- `last.pt` holds the replay, so a run resumes exactly. `final.pt` is the same state without the replay: a finished run is never resumed, so resuming from `final.pt` is refused.
+- Replay arrays are saved as tensors (about 7 s for 6.7 GiB), and `--resume` loads the checkpoint to the CPU.
+- A checkpoint with a full replay is several GiB, so `--checkpoint-every` for these learners is worth setting well above its default.
+
+**Defaults** (placeholders until tuned; change them in the study, under `algorithm.params`):
+
+| Setting | `dqn` | `sac` / `sac_discrete` |
+| --- | --- | --- |
+| `total_timesteps` | 4,999,680 | 4,999,680 |
+| `buffer_frames`, `batch_size`, `gamma` | 500,000, 256, 0.995 | 500,000, 256, 0.995 |
+| `learning_starts` | 50,000 | 20,000 |
+| `train_every_env_steps`, `gradient_steps` | 4, 1 | 4, 1 |
+| Learning rates | `learning_rate` 1e-4 | `actor_lr`, `critic_lr`, `alpha_lr` 3e-4 |
+| Target network | hard copy every `target_update_every` 8,000 steps (or `target_update: polyak`, `tau`) | Polyak, `tau` 0.005 |
+| Exploration | ε from 1.0 to 0.05 over `eps_fraction` 0.1 of the budget | α tuned (`autotune`), `init_alpha` 0.1 |
+| Target entropy | — | `sac`: −dim(A); `sac_discrete`: `target_entropy_ratio` 0.98 × log \|A\| |
+| Other | `huber_delta` 1.0, `max_grad_norm` 10 | critic `hidden` 256 |
+
+**The 30 discrete actions** (`discrete30_v1`, used by `dqn`, `sac_discrete` and PPO). Each action is (gas, steer, brake):
+
+| Index | Gas | Steer | Brake |
+| --- | --- | --- | --- |
+| 0 | 0.0 | 0.0 | 1.0 |
+| 1–9 | 0.7 | −0.5, −0.3, −0.2, −0.1, 0, 0.1, 0.2, 0.3, 0.5 | 0.0 |
+| 10–20 | 0.3 | −0.7, −0.5, −0.3, −0.2, −0.1, 0, 0.1, 0.2, 0.3, 0.5, 0.7 | 0.0 |
+| 21–29 | 0.0 | −1.0, −0.6, −0.3, −0.1, 0, 0.1, 0.3, 0.6, 1.0 | 0.0 |
+
 ## Development
 
 ```bash

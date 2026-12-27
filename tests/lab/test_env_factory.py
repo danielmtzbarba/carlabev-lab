@@ -133,6 +133,13 @@ def test_one_vector_reset_takes_different_options_per_slot():
         assert not np.array_equal(first[0], first[1])
 
 
+# Where library-backed studies are trained end to end without their library.
+TRAINED_IN = {
+    "action_trainer_ablation": "test_ablation_study",
+    "off_policy_baselines": "test_off_policy_cli",
+}
+
+
 @pytest.mark.integration
 @pytest.mark.envdep
 @pytest.mark.parametrize("study", sorted(specs()))
@@ -144,7 +151,7 @@ def test_study_resets_and_steps_on_the_pinned_simulator(study, tmp_path):
     if manifest is not None and not Path(manifest).is_file():
         pytest.skip(
             f"{study} needs the scene library {manifest}, built with drl scene build; "
-            "its action spaces are trained end to end in test_ablation_study"
+            f"its experiments are trained end to end in {TRAINED_IN.get(study, '?')}"
         )
     protocol = build_protocol(spec.train, seed=0, key="t", num_envs=1)
     with closing(build_vector_env(spec.env, num_envs=1, seed=0)) as envs:
