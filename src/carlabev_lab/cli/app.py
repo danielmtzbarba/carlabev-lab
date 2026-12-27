@@ -59,8 +59,14 @@ COMMANDS: dict[str, Command] = {
     ),
     "data record": Command("Record rollouts and reference actions", 3),
     "data stats": Command("Summarise a recorded dataset", 3),
-    "tune run": Command("Search hyperparameters on tuning data", 3),
-    "tune freeze": Command("Export chosen hyperparameters", 3),
+    "tune run": Command(
+        "Search hyperparameters on tuning seeds and scenes",
+        3,
+        "carlabev_lab.cli.tune:run",
+    ),
+    "tune freeze": Command(
+        "Export the best trial's hyperparameters", 3, "carlabev_lab.cli.tune:freeze"
+    ),
     "bench throughput": Command("Measure steps per second by level", 3),
     "validate": Command(
         "Run end-to-end validation checks (env, cache, vector, resume, eval, algo)",

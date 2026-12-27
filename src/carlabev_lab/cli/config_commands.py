@@ -40,7 +40,7 @@ def _values(search) -> list:
     return [search.low, search.high]
 
 
-def check_tuning(spec: RunSpec, algorithm) -> None:
+def check_tuning(spec: RunSpec, algorithm, num_envs: int = TUNING_CHECK_ENVS) -> None:
     """Fail if a tuning block could propose a configuration the learner would
     reject, optimise an unknown metric, or miss its budget."""
     tuning = spec.tuning
@@ -84,19 +84,22 @@ def check_tuning(spec: RunSpec, algorithm) -> None:
     for combination in product(*discrete.values()):
         chosen = dict(zip(discrete, combination, strict=True))
         params = algorithm.Params.model_validate(base | chosen)
-        unit = algorithm.budget_unit(params, TUNING_CHECK_ENVS)
+        unit = algorithm.budget_unit(params, num_envs)
         if tuning.budget % unit:
             raise ValueError(
                 f"tuning.budget {tuning.budget:,} is not a multiple of {unit:,} "
-                f"environment steps with {TUNING_CHECK_ENVS} envs for {chosen}"
+                f"environment steps with {num_envs} envs for {chosen}"
             )
 
 
-def check(spec: RunSpec) -> list[str]:
+def check(spec: RunSpec, num_envs: int = TUNING_CHECK_ENVS) -> list[str]:
     """Fail if the simulator or a protocol would reject the specification.
 
     Returns the scene-library manifests that are not built here; their
     protocols are checked by parameters only.
+
+    A tuning budget is checked for ``num_envs`` environments (the cluster's
+    by default; drl tune run passes the number it runs with).
     """
     env_config(spec.env)
     algorithm = ALGORITHMS.get(spec.algorithm.name)
@@ -108,7 +111,7 @@ def check(spec: RunSpec) -> list[str]:
             f"action space; this one is {kind} ({size} after wrappers)"
         )
     if spec.tuning is not None:
-        check_tuning(spec, algorithm)
+        check_tuning(spec, algorithm, num_envs=num_envs)
     head = getattr(params, "continuous_head", None)
     if head is not None:
         if head == "beta" and kind != "continuous":
