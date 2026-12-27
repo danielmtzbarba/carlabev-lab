@@ -21,6 +21,16 @@ class Periodic:
         return True
 
 
+# (metric, label, format) printed for learners that do not report a KL.
+OFF_POLICY_COLUMNS = (
+    ("loss/td", "td", "7.4f"),
+    ("loss/critic", "critic", "7.4f"),
+    ("loss/actor", "actor", "7.3f"),
+    ("policy/alpha", "alpha", "6.3f"),
+    ("schedule/epsilon", "eps", "4.2f"),
+)
+
+
 class Logging:
     def __init__(self, sinks, episodes, printer: Callable[[str], None] | None = print):
         self.sinks, self.episodes, self.printer = sinks, episodes, printer
@@ -32,13 +42,28 @@ class Logging:
         if self.printer is not None:
             ret = metrics.get("episode/return", float("nan"))
             succ = metrics.get("episode/success_rate", float("nan"))
-            ev = metrics.get("diagnostics/explained_variance", float("nan"))
-            kl = metrics.get("loss/kl", float("nan"))
             sps = metrics.get("speed/steps_per_second", 0.0)
+            # The learner's own diagnostics: PPO reports kl and ev, the
+            # off-policy learners their losses and exploration settings.
+            if "loss/kl" in metrics:
+                ev = metrics.get("diagnostics/explained_variance", float("nan"))
+                own = [f"ev {ev:>5.2f}", f"kl {metrics['loss/kl']:>6.4f}"]
+            else:
+                own = [
+                    f"{label} {metrics[key]:>{width}}"
+                    for key, label, width in OFF_POLICY_COLUMNS
+                    if key in metrics
+                ]
             self.printer(
-                f"step {algorithm.global_step:>9,} | "
-                f"ret {ret:>7.2f} | succ {succ:>4.2f} | "
-                f"ev {ev:>5.2f} | kl {kl:>6.4f} | {sps:>6.0f} sps"
+                " | ".join(
+                    [
+                        f"step {algorithm.global_step:>9,}",
+                        f"ret {ret:>7.2f}",
+                        f"succ {succ:>4.2f}",
+                        *own,
+                        f"{sps:>6.0f} sps",
+                    ]
+                )
             )
 
     def on_end(self, algorithm: Algorithm):
