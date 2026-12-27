@@ -1,4 +1,5 @@
 import argparse
+from itertools import product
 from pathlib import Path
 
 import yaml
@@ -9,6 +10,8 @@ from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.envs.actions import final_action_space
 from carlabev_lab.envs.factory import env_config
 from carlabev_lab.envs.protocols import PROTOCOLS, build_protocol
+from carlabev_lab.metrics.aggregate import tuning_objectives
+from carlabev_lab.tracking.seeding import SEED_NAMESPACES
 
 DEFAULT_STUDIES = Path("configs/studies")
 
@@ -22,11 +25,81 @@ def _parse(argv: list[str], prog: str, *positional: str):
     return args, load_studies(args.studies)
 
 
-def check(spec: RunSpec) -> list[str]:
+TUNING_CHECK_ENVS = 14
+"""Environments the budget of a tuning study is checked for (the cluster's);
+drl tune run checks again with the real number."""
+MAX_BUDGET_COMBINATIONS = 10_000
+
+
+def _values(search) -> list:
+    """Values of a discrete range, or the bounds of a continuous one."""
+    if search.type == "categorical":
+        return list(search.choices)
+    if search.type == "int":
+        return list(range(search.low, search.high + 1))
+    return [search.low, search.high]
+
+
+def check_tuning(spec: RunSpec, algorithm, num_envs: int = TUNING_CHECK_ENVS) -> None:
+    """Fail if a tuning block could propose a configuration the learner would
+    reject, optimise an unknown metric, or miss its budget."""
+    tuning = spec.tuning
+    objectives = tuning_objectives()
+    if tuning.objective not in objectives:
+        raise ValueError(
+            f"tuning.objective {tuning.objective!r} is not a metric the evaluation "
+            f"reports with a known direction; use one of {list(objectives)}"
+        )
+    if tuning.seeds_per_trial > len(SEED_NAMESPACES["tuning"]):
+        raise ValueError("tuning.seeds_per_trial exceeds the tuning seed range")
+    base = dict(spec.algorithm.params) | {"total_timesteps": tuning.budget}
+    fields = algorithm.Params.model_fields
+    for name, search in tuning.space.items():
+        if name not in fields:
+            raise ValueError(
+                f"tuning.space: {spec.algorithm.name} has no parameter {name!r}"
+            )
+        for value in (
+            (search.low, search.high)
+            if search.type != "categorical"
+            else search.choices
+        ):
+            try:
+                algorithm.Params.model_validate(base | {name: value})
+            except ValueError as error:
+                raise ValueError(
+                    f"tuning.space.{name}: {spec.algorithm.name} rejects {value!r}: {error}"
+                ) from None
+    # The budget must be exact whatever discrete values a trial draws.
+    discrete = {n: _values(s) for n, s in tuning.space.items() if s.type != "float"}
+    combinations = 1
+    for values in discrete.values():
+        combinations *= len(values)
+    if combinations > MAX_BUDGET_COMBINATIONS:
+        raise ValueError(
+            f"{combinations:,} combinations of discrete values: too many to check "
+            "the budget; use categorical choices for parameters that set the "
+            "update cycle"
+        )
+    for combination in product(*discrete.values()):
+        chosen = dict(zip(discrete, combination, strict=True))
+        params = algorithm.Params.model_validate(base | chosen)
+        unit = algorithm.budget_unit(params, num_envs)
+        if tuning.budget % unit:
+            raise ValueError(
+                f"tuning.budget {tuning.budget:,} is not a multiple of {unit:,} "
+                f"environment steps with {num_envs} envs for {chosen}"
+            )
+
+
+def check(spec: RunSpec, num_envs: int = TUNING_CHECK_ENVS) -> list[str]:
     """Fail if the simulator or a protocol would reject the specification.
 
     Returns the scene-library manifests that are not built here; their
     protocols are checked by parameters only.
+
+    A tuning budget is checked for ``num_envs`` environments (the cluster's
+    by default; drl tune run passes the number it runs with).
     """
     env_config(spec.env)
     algorithm = ALGORITHMS.get(spec.algorithm.name)
@@ -37,6 +110,8 @@ def check(spec: RunSpec) -> list[str]:
             f"{spec.algorithm.name} needs a {' or '.join(algorithm.action_spaces)} "
             f"action space; this one is {kind} ({size} after wrappers)"
         )
+    if spec.tuning is not None:
+        check_tuning(spec, algorithm, num_envs=num_envs)
     head = getattr(params, "continuous_head", None)
     if head is not None:
         if head == "beta" and kind != "continuous":

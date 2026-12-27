@@ -137,6 +137,7 @@ def test_one_vector_reset_takes_different_options_per_slot():
 TRAINED_IN = {
     "action_trainer_ablation": "test_ablation_study",
     "off_policy_baselines": "test_off_policy_cli",
+    "baseline_tuning": "test_tune_cli (tuning on a random-navigation study)",
 }
 
 

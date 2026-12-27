@@ -258,6 +258,13 @@ LOWER_IS_BETTER = frozenset(
 )
 
 
+def tuning_objectives() -> tuple[str, ...]:
+    """Metrics a tuning study may optimise: reported by the periodic evaluation
+    (``eval/<name>``) and with a known direction."""
+    reported = (*RunningSummary.RATE_KEYS, "collisions_per_km")
+    return tuple(name for name in reported if name in METRICS)
+
+
 def higher_is_better(metric: str) -> bool:
     if metric not in METRICS:
         raise ValueError(f"Unknown metric {metric!r}; known: {list(METRICS)}")

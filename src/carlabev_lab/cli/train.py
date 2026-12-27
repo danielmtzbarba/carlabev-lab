@@ -1,4 +1,6 @@
 import argparse
+import hashlib
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -50,6 +52,31 @@ def check_budget(algorithm_class, params, num_envs: int) -> None:
         )
 
 
+def load_hparams(path: Path) -> dict:
+    """A frozen hyperparameter file and its hash, for the run's record."""
+    document = yaml.safe_load(path.read_text())
+    return {
+        "file": str(path),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "algorithm": document["algorithm"],
+        "params": document["params"],
+        "study": document.get("study"),
+        "trial": document.get("trial"),
+    }
+
+
+def apply_hparams(spec: RunSpec, frozen: dict) -> RunSpec:
+    """The study's run with the frozen parameters; the result is validated again."""
+    if frozen["algorithm"] != spec.algorithm.name:
+        raise SystemExit(
+            f"{frozen['file']} holds {frozen['algorithm']} parameters; this "
+            f"experiment trains {spec.algorithm.name}"
+        )
+    document = spec.model_dump()
+    document["algorithm"]["params"] = {**spec.algorithm.params, **frozen["params"]}
+    return RunSpec.model_validate(document)
+
+
 def checkpoint_interval(
     requested: int | None, saved: dict | None, algorithm_class
 ) -> int:
@@ -77,6 +104,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--deterministic", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument(
+        "--hparams",
+        type=Path,
+        help="frozen hyperparameters (drl tune freeze) merged into algorithm.params",
+    )
     parser.add_argument("--name", help="suffix for the run folder, e.g. with --set")
     parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
     parser.add_argument("--runs", type=Path, default=Path("runs"))
@@ -100,6 +132,9 @@ def main(argv: list[str]) -> None:
     if args.name:
         spec = spec.model_copy(update={"experiment": f"{spec.experiment}-{args.name}"})
     spec = override(spec, args.set)
+    frozen = load_hparams(args.hparams) if args.hparams else None
+    if frozen is not None:
+        spec = apply_hparams(spec, frozen)
     # Checked before anything is created: the study fixes the seed range.
     validate_seed(args.seed, spec.seed_namespace)
     run = RunDirectory.for_run(args.runs, spec, args.seed)
@@ -109,11 +144,16 @@ def main(argv: list[str]) -> None:
     if args.resume:
         saved = yaml.safe_load(run.config.read_text())
         spec, num_envs = RunSpec.model_validate(saved["spec"]), saved["num_envs"]
+        recorded = (saved.get("hparams") or {}).get("sha256")
+        if frozen is not None and frozen["sha256"] != recorded:
+            raise SystemExit(
+                "This run was created with other hyperparameters; resume it "
+                "without --hparams (its parameters are in its config.yaml)"
+            )
     elif args.set and not args.name:
         raise SystemExit("--set changes the experiment: give the run a --name")
 
     device = pick_device(args.device)
-    rng = seed_everything(args.seed, deterministic=args.deterministic)
     algorithm_class = ALGORITHMS.get(spec.algorithm.name)
     params = algorithm_class.Params.model_validate(spec.algorithm.params)
     checkpoint_every = checkpoint_interval(
@@ -127,12 +167,62 @@ def main(argv: list[str]) -> None:
             repo=Path.cwd(),
             num_envs=num_envs,
             checkpoint_every=checkpoint_every,
+            **({"hparams": frozen} if frozen is not None else {}),
         )
 
-    envs = build_vector_env(spec.env, num_envs=num_envs, seed=args.seed)
+    periodic = default_eval_count(spec, args.eval_episodes)
+    run_training(
+        spec,
+        args.seed,
+        run,
+        algorithm_class=algorithm_class,
+        params=params,
+        device=device,
+        deterministic=args.deterministic,
+        num_envs=num_envs,
+        eval_envs=args.eval_envs,
+        eval_every=args.eval_every,
+        periodic_episodes=periodic,
+        final_episodes=(
+            args.final_eval_episodes
+            if args.final_eval_episodes is not None
+            else periodic
+        ),
+        checkpoint_every=checkpoint_every,
+        resume=args.resume,
+    )
+
+
+def run_training(
+    spec: RunSpec,
+    seed: int,
+    run: RunDirectory,
+    *,
+    algorithm_class,
+    params,
+    device: str,
+    num_envs: int,
+    eval_envs: int,
+    eval_every: int,
+    periodic_episodes: int | None,
+    final_episodes: int | None,
+    checkpoint_every: int,
+    deterministic: bool = False,
+    resume: bool = False,
+    on_evaluation: Callable[[int, dict, bool], None] | None = None,
+) -> dict[str, float]:
+    """Train one run in ``run`` (created, or resumed) and return the summary of
+    its final evaluation.
+
+    ``on_evaluation(step, summary, finished)`` is called after every periodic
+    and the final evaluation; hyperparameter tuning reports and prunes there.
+    """
+    rng = seed_everything(seed, deterministic=deterministic)
+    final: dict[str, float] = {}
+    envs = build_vector_env(spec.env, num_envs=num_envs, seed=seed)
     protocol = build_protocol(
         spec.train,
-        seed=args.seed,
+        seed=seed,
         key=f"{spec.study_id}:train",
         num_envs=num_envs,
     )
@@ -147,7 +237,7 @@ def main(argv: list[str]) -> None:
         algorithm = algorithm_class(params, context)
         episodes = JsonLinesTable(run.episodes / "train.jsonl")
         metrics_sink = JsonLines(run.root / "metrics.jsonl")
-        if args.resume:
+        if resume:
             # Loaded to the CPU: a replay memory of several GiB must not pass
             # through the GPU; `restore` puts each network on its device.
             state = torch.load(
@@ -161,13 +251,6 @@ def main(argv: list[str]) -> None:
                 Path.cwd(),
             )
 
-        periodic = default_eval_count(spec, args.eval_episodes)
-        final = (
-            args.final_eval_episodes
-            if args.final_eval_episodes is not None
-            else periodic
-        )
-
         sinks = [
             metrics_sink,
             TensorBoard(run.root / "tensorboard"),
@@ -179,23 +262,34 @@ def main(argv: list[str]) -> None:
                 learner.policy(),
                 spec,
                 run.episodes / f"{name}.parquet",
-                episodes=final if learner.finished else periodic,
-                num_envs=args.eval_envs,
-                seed=args.seed,
+                episodes=final_episodes if learner.finished else periodic_episodes,
+                num_envs=eval_envs,
+                seed=seed,
                 step=learner.global_step,
-                run_id=f"{spec.study_id}/{spec.experiment}/seed_{args.seed}",
+                run_id=f"{spec.study_id}/{spec.experiment}/seed_{seed}",
             )
             summary = summarize_eval_records(records)
             if summary:
                 for sink in sinks:
                     sink.log(summary, learner.global_step)
+            if learner.finished:
+                final.update(summary)
+            if on_evaluation is not None:
+                on_evaluation(learner.global_step, summary, learner.finished)
 
         start = algorithm.global_step
-        train(
-            algorithm,
-            [
-                Logging(sinks, episodes),
-                Evaluation(periodic_evaluation, args.eval_every, start),
-                Checkpoint(run.checkpoints, checkpoint_every, start),
-            ],
-        )
+        try:
+            train(
+                algorithm,
+                [
+                    Logging(sinks, episodes),
+                    Evaluation(periodic_evaluation, eval_every, start),
+                    Checkpoint(run.checkpoints, checkpoint_every, start),
+                ],
+            )
+        except BaseException:
+            # A pruned trial or a crash skips Logging.on_end: close the sinks.
+            for sink in sinks:
+                sink.close()
+            raise
+    return final
