@@ -60,7 +60,7 @@ from carlabev_lab.envs.scene_builder import (
 )
 from carlabev_lab.evaluation.storage import read_episodes
 from carlabev_lab.metrics.aggregate import RATES, summarise, summarize_eval_records
-from carlabev_lab.policies.actor import load_policy
+from carlabev_lab.policies.checkpoint import load_policy
 from carlabev_lab.tracking.provenance import collect_provenance, write_provenance
 from carlabev_lab.tracking.run import RunDirectory
 from carlabev_lab.tracking.seeding import seed_everything, validate_seed
@@ -517,7 +517,9 @@ def _build_or_reuse_library(
                 with redirect_stdout(io.StringIO()):
                     scene_cli.build(cli_args)
                 done_units += 1
-                progress.update(task, completed=done_units, stats="verifying library...")
+                progress.update(
+                    task, completed=done_units, stats="verifying library..."
+                )
             else:
                 # Build shards on local $TMPDIR when available for faster SQLite writes.
                 scratch_base = os.environ.get("TMPDIR")
@@ -564,7 +566,9 @@ def _build_or_reuse_library(
                             ]
                         )
                 done_units += 1
-                progress.update(task, completed=done_units, stats="verifying library...")
+                progress.update(
+                    task, completed=done_units, stats="verifying library..."
+                )
 
         report = verify_library(db_path, manifest_path, content_check=True)
         done_units += 1
@@ -593,7 +597,9 @@ def _build_or_reuse_library(
             manifest = freeze_library(db_path, manifest_path)
         miss_rejected = verify_strict_miss_rejected(db_path, manifest)
         done_units += 1
-        progress.update(task, completed=done_units, stats="checking LibraryProtocol hits...")
+        progress.update(
+            task, completed=done_units, stats="checking LibraryProtocol hits..."
+        )
 
         # Verify strict read-only hits through LibraryProtocol across all splits.
         base_spec = load_studies(studies_dir)["navigation_difficulty"]["exp_2"]
@@ -742,7 +748,9 @@ def _check_vector(
                         eq_resets += 1
                         eq_hits += int(bool(info_a["scene_cache"]["hit"][slot]))
         done_stages += 1
-        progress.update(task, completed=done_stages, stats=f"sync==async OK ({eq_resets} resets)")
+        progress.update(
+            task, completed=done_stages, stats=f"sync==async OK ({eq_resets} resets)"
+        )
 
         # 2. Throughput + concurrent SQLite read stress across sync & async.
         benchmarks: list[dict[str, Any]] = []
@@ -750,7 +758,8 @@ def _check_vector(
         for mode in ("sync", "async"):
             for n_env in env_counts:
                 progress.update(
-                    task, stats=f"benchmarking {mode}@{n_env} ({vector_steps:,} steps)..."
+                    task,
+                    stats=f"benchmarking {mode}@{n_env} ({vector_steps:,} steps)...",
                 )
                 spec = _library_run_spec(
                     base_spec,
@@ -769,7 +778,9 @@ def _check_vector(
                 resets = 0
                 hits = 0
                 n_iters = max(1, vector_steps // n_env)
-                with closing(build_vector_env(spec.env, num_envs=n_env, seed=0)) as envs:
+                with closing(
+                    build_vector_env(spec.env, num_envs=n_env, seed=0)
+                ) as envs:
                     t0 = time.perf_counter()
                     seeds, opts = proto.reset_args(np.ones(n_env, dtype=bool))
                     _, info = envs.reset(seed=seeds, options=opts)
@@ -818,7 +829,8 @@ def _check_vector(
         uncached_n = min(4, num_envs)
         uncached_steps = min(2000, vector_steps)
         progress.update(
-            task, stats=f"benchmarking uncached@{uncached_n} ({uncached_steps:,} steps)..."
+            task,
+            stats=f"benchmarking uncached@{uncached_n} ({uncached_steps:,} steps)...",
         )
         uncached_env = base_spec.env.model_copy(
             update={"max_episode_duration_s": 10.0, "vector": "sync"}
@@ -1218,7 +1230,9 @@ def _check_eval(
     frames: dict[str, pd.DataFrame] = {}
     with _make_progress(console) as progress:
         task = progress.add_task(
-            "eval", total=len(configs) + 1, stats=f"evaluating {len(expected_keys)} scenes..."
+            "eval",
+            total=len(configs) + 1,
+            stats=f"evaluating {len(expected_keys)} scenes...",
         )
         for idx, (label, vector_mode, n_env) in enumerate(configs):
             progress.update(
@@ -1465,7 +1479,9 @@ def _check_algo(
                 )
                 for r in rows
             )
-            hit_rates = [r["cache/hit_rate"] for r in train_rows if "cache/hit_rate" in r]
+            hit_rates = [
+                r["cache/hit_rate"] for r in train_rows if "cache/hit_rate" in r
+            ]
             min_hit_rate = min(hit_rates) if hit_rates else 0.0
             step0 = eval_rows[0] if eval_rows else {}
             final_eval = eval_rows[-1] if eval_rows else {}
@@ -1527,7 +1543,9 @@ def _check_algo(
                 "tail_explained_variance": round(mean_ev, 3)
                 if np.isfinite(mean_ev)
                 else None,
-                "final_entropy": round(final_ent, 4) if np.isfinite(final_ent) else None,
+                "final_entropy": round(final_ent, 4)
+                if np.isfinite(final_ent)
+                else None,
                 "step0_eval": {
                     k: round(float(v), 4)
                     for k, v in step0.items()
@@ -1603,9 +1621,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument(
-        "--env-profile", choices=("quick", "standard"), default="quick"
-    )
+    parser.add_argument("--env-profile", choices=("quick", "standard"), default="quick")
     parser.add_argument("--suite", default=str(DEFAULT_SUITE))
     parser.add_argument(
         "--scenes-per-profile",
@@ -1852,7 +1868,9 @@ def main(argv: list[str]) -> None:
     )
     report = {
         "provenance": collect_provenance(Path.cwd()),
-        "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+        "args": {
+            k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
+        },
         "results": [asdict(r) for r in results],
         "overall": overall,
     }
@@ -1940,7 +1958,9 @@ def show(argv: list[str]) -> None:
     for res in results:
         if res.name == "vector" and res.details.get("benchmarks"):
             console.print()
-            console.rule("[bold cyan]vector[/bold cyan] — Throughput & Cache", align="left")
+            console.rule(
+                "[bold cyan]vector[/bold cyan] — Throughput & Cache", align="left"
+            )
             _render_vector_table(console, res.details)
         elif res.name == "algo" and (
             res.details.get("math") or res.details.get("drive")

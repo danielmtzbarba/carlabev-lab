@@ -5,13 +5,13 @@ from pathlib import Path
 import torch
 import yaml
 
-from carlabev_lab.algorithms import ALGORITHMS, ppo  # noqa: F401  (registers ppo)
+from carlabev_lab.algorithms import ALGORITHMS
 from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
 from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.core.algorithm import TrainContext
-from carlabev_lab.envs.factory import build_vector_env
+from carlabev_lab.envs.factory import build_vector_env, replay_frame_stack
 from carlabev_lab.envs.protocols import build_protocol
 from carlabev_lab.metrics.aggregate import summarize_eval_records
 from carlabev_lab.tracking.provenance import write_provenance
@@ -35,6 +35,37 @@ def override(spec: RunSpec, assignments: list[str]) -> RunSpec:
     return RunSpec.model_validate(data)
 
 
+def check_budget(algorithm_class, params, num_envs: int) -> None:
+    """Refuse a budget the learner would round: compared learners given the
+    same `total_timesteps` must train for exactly that many steps."""
+    unit = algorithm_class.budget_unit(params, num_envs)
+    total = params.total_timesteps
+    if total % unit:
+        lower, upper = total // unit * unit, (total // unit + 1) * unit
+        raise SystemExit(
+            f"total_timesteps={total:,} is not a multiple of {unit:,} environment "
+            f"steps per update cycle with {num_envs} envs, so the run would stop "
+            f"elsewhere. Use {lower:,} or {upper:,} "
+            "(e.g. --set algorithm.params.total_timesteps=...)."
+        )
+
+
+def checkpoint_interval(
+    requested: int | None, saved: dict | None, algorithm_class
+) -> int:
+    """Steps between checkpoints. Saving one restarts the episodes, so the
+    interval is part of a run: a resumed run keeps the one it was created with."""
+    recorded = (saved or {}).get("checkpoint_every")
+    if recorded is not None:
+        if requested is not None and requested != recorded:
+            raise SystemExit(
+                f"This run checkpoints every {recorded:,} steps; resuming with "
+                f"{requested:,} would change it. Drop --checkpoint-every."
+            )
+        return recorded
+    return requested if requested is not None else algorithm_class.checkpoint_every
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="drl train")
     parser.add_argument("study")
@@ -49,7 +80,12 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--name", help="suffix for the run folder, e.g. with --set")
     parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
     parser.add_argument("--runs", type=Path, default=Path("runs"))
-    parser.add_argument("--checkpoint-every", type=int, default=100_000)
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        help="environment steps between checkpoints (default: the learner's); "
+        "recorded with the run, as checkpoints restart the episodes",
+    )
     parser.add_argument("--eval-every", type=int, default=1_000_000)
     parser.add_argument("--eval-episodes", type=int, help="default: from the study")
     parser.add_argument(
@@ -68,6 +104,7 @@ def main(argv: list[str]) -> None:
     validate_seed(args.seed, spec.seed_namespace)
     run = RunDirectory.for_run(args.runs, spec, args.seed)
     num_envs = args.num_envs
+    saved = None
 
     if args.resume:
         saved = yaml.safe_load(run.config.read_text())
@@ -79,8 +116,18 @@ def main(argv: list[str]) -> None:
     rng = seed_everything(args.seed, deterministic=args.deterministic)
     algorithm_class = ALGORITHMS.get(spec.algorithm.name)
     params = algorithm_class.Params.model_validate(spec.algorithm.params)
+    checkpoint_every = checkpoint_interval(
+        args.checkpoint_every, saved, algorithm_class
+    )
     if not args.resume:
-        run.create(spec, args.seed, repo=Path.cwd(), num_envs=num_envs)
+        check_budget(algorithm_class, params, num_envs)
+        run.create(
+            spec,
+            args.seed,
+            repo=Path.cwd(),
+            num_envs=num_envs,
+            checkpoint_every=checkpoint_every,
+        )
 
     envs = build_vector_env(spec.env, num_envs=num_envs, seed=args.seed)
     protocol = build_protocol(
@@ -90,13 +137,21 @@ def main(argv: list[str]) -> None:
         num_envs=num_envs,
     )
     with closing(envs):
-        context = TrainContext(rng, device, envs=envs, protocol=protocol)
+        context = TrainContext(
+            rng,
+            device,
+            envs=envs,
+            protocol=protocol,
+            frame_stack=replay_frame_stack(spec.env),
+        )
         algorithm = algorithm_class(params, context)
         episodes = JsonLinesTable(run.episodes / "train.jsonl")
         metrics_sink = JsonLines(run.root / "metrics.jsonl")
         if args.resume:
+            # Loaded to the CPU: a replay memory of several GiB must not pass
+            # through the GPU; `restore` puts each network on its device.
             state = torch.load(
-                run.checkpoints / "last.pt", map_location=device, weights_only=False
+                run.checkpoints / "last.pt", map_location="cpu", weights_only=False
             )
             algorithm.restore(state)
             episodes.truncate(algorithm.global_step)
@@ -141,6 +196,6 @@ def main(argv: list[str]) -> None:
             [
                 Logging(sinks, episodes),
                 Evaluation(periodic_evaluation, args.eval_every, start),
-                Checkpoint(run.checkpoints, args.checkpoint_every, start),
+                Checkpoint(run.checkpoints, checkpoint_every, start),
             ],
         )

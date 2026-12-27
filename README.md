@@ -44,7 +44,8 @@ uv run --locked drl report tables --runs runs --name eval
 ```
 
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
-- On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so `--checkpoint-every` is part of the run.
+- `algorithm.params.total_timesteps` must be a multiple of the steps a learner advances by between budget checks (PPO: `num_envs × num_steps`, 14 × 256 = 3,584 by default; off-policy learners: `num_envs`), so every learner given the same budget trains for exactly that many steps. `drl train` refuses other values and names the nearest valid ones. The default, 4,999,680 = 1,395 × 3,584, is valid with 1, 2, 7 or 14 environments.
+- On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
 - `drl report aggregate` writes, per group (`study/experiment`) and metric, the mean ± std across seeds and the interquartile mean (IQM) with a 95% stratified bootstrap interval to `results/summary.csv`. `--task-key` sets the strata (default `suite,family,profile,variant`), `--metrics` selects metrics, `--reps` and `--seed` set the bootstrap. `--compare A B` adds the probability that A is better than B on every selected metric (`results/summary_compare.csv`); for metrics where lower is better it is computed on negated scores, so it always reads "A is better". Both groups must have results on the same strata.
@@ -132,19 +133,21 @@ env:
         scale: 1.0
 ```
 
-Channel counts emitted by the simulator at `frame_stack=4` and `obs_size=[96, 96]` (the encoder sizes its linear layer from `observation_space.shape` and fixes input scaling from `observation_space.high` at construction):
+Channel counts emitted by the simulator at `frame_stack=4` and the default `obs_size=[128, 128]`, the native raster at 0.5 m per pixel (smaller sizes resample the semantic classes). The encoder sizes its linear layer from `observation_space.shape` and fixes input scaling from `observation_space.high` at construction:
 
 | `obs_mode` | `semantic_mask_ch` | `temporal_fusion_mode` | Shape (`C, H, W`) | Dtype / range |
 | --- | --- | --- | --- | --- |
-| `bev_rgb` | — | `stack` | `(4, 96, 96)` | `uint8` `[0, 255]` |
-| `bev_semantic` | `binary` | `stack` | `(4, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `2-class` | `stack` | `(8, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `4-class` | `stack` | `(16, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `5-class` | `stack` | `(20, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `6-class` | `stack` | `(24, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `7-class` | `stack` | `(28, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `6-class` | `vehicle_temporal` | `(8, 96, 96)` | `float32` `[0, 1]` |
-| `bev_semantic` | `6-class` | `vehicle_weighted` | `(6, 96, 96)` | `float32` `[0, 1]` |
+| `bev_rgb` | — | `stack` | `(4, 128, 128)` | `uint8` `[0, 255]` |
+| `bev_semantic` | `binary` | `stack` | `(4, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `2-class` | `stack` | `(8, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `4-class` | `stack` | `(16, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `5-class` | `stack` | `(20, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `stack` | `(24, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `7-class` | `stack` | `(28, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `vehicle_temporal` | `(8, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `6-class` | `vehicle_weighted` | `(6, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `7-class` | `vehicle_temporal` | `(9, 128, 128)` | `float32` `[0, 1]` |
+| `bev_semantic` | `7-class` | `vehicle_weighted` | `(7, 128, 128)` | `float32` `[0, 1]` |
 
 ## Action spaces and seeds
 
@@ -169,7 +172,7 @@ Seeds come from disjoint ranges (`tracking/seeding.py`), so decision-making runs
 
 `drl train` refuses a seed outside its study's namespace before creating anything.
 
-The `action_trainer_ablation` study crosses the four non-Gaussian action spaces above with reward clipping or normalisation, return normalisation off or on, and three entropy schedules (`ent_coef` 0.015 with cosine decay to 0.2× or 0.5×, or constant): 48 experiments of 1M steps. `tools/action_trainer_ablation.py` writes the YAML; edit the tool, not the file. It needs the `navigation_v1` library (see [Scene libraries](#scene-libraries)). With tuning seeds 10000–10004:
+The `action_trainer_ablation` study crosses the four non-Gaussian action spaces above with reward clipping or normalisation, return normalisation off or on, and three entropy schedules (`ent_coef` 0.015 with cosine decay to 0.2× or 0.5×, or constant): 48 experiments of 999,936 steps (279 rollouts of 14 × 256, about 1M). `tools/action_trainer_ablation.py` writes the YAML; edit the tool, not the file. It needs the `navigation_v1` library (see [Scene libraries](#scene-libraries)). With tuning seeds 10000–10004:
 
 ```bash
 mkdir -p logs
@@ -177,6 +180,61 @@ STUDY=action_trainer_ablation \
 EXPERIMENTS="$(uv run --locked python tools/action_trainer_ablation.py --names)" \
 SEEDS="10000 10001 10002 10003 10004" sbatch --array=0-239 infra/slurm/train_array.sh
 ```
+
+## Off-policy learners
+
+Three learners share one off-policy loop (`algorithms/off_policy.py`) and a compact replay memory (`algorithms/replay.py`):
+
+| Algorithm | Action space | Policy | Evaluation (`policy_mode: deterministic`) |
+| --- | --- | --- | --- |
+| `dqn` | discrete | ε-greedy on Q-values; Double-DQN target by default (`double_q`) | argmax Q |
+| `sac` | bounded continuous (e.g. `Continuous2D`) | tanh-squashed Gaussian, twin critics, tuned entropy weight α | squashed mean |
+| `sac_discrete` | discrete | categorical, twin critics, tuned α; expectations over actions are exact | most probable action |
+
+`drl config validate` refuses a learner paired with an action space it does not support (after wrappers). The `off_policy_baselines` study runs all three on the navigation library.
+
+**The shared loop.**
+
+- Every vector step counts `num_envs` environment steps, as for PPO.
+- Actions are uniformly random for the first `learning_starts` environment steps. After that, the loop runs `gradient_steps` updates per `train_every_env_steps` environment steps. The ratio is tracked with integers, so it is exact and survives a resume.
+- Targets drop the bootstrap only where an episode terminated. Time limits and the restarts made at checkpoints keep it.
+- With `reward: clip` (the default, as for PPO), rewards are clipped to [−1, 1] when sampled; the replay keeps raw rewards.
+
+**Replay.**
+
+- Only the newest frame of each step is stored: bit-packed for semantic masks, raw bytes for images. Frame stacks are rebuilt on sampling and never cross an episode start. `drl train` passes the study's frame stack. Fused temporal modes are stored whole.
+- For the first `verify_steps` vector steps, each insert checks that storage is lossless (binary values, one-frame shifts, reset padding) and raises otherwise.
+- A 4 × 7-class 128 × 128 observation stores 14,336 bytes per step, so `buffer_frames: 500000` is about 6.7 GiB.
+- On a GPU, sampled frames are moved encoded (about 8× less data) and decoded there.
+
+**Checkpoints.**
+
+- `last.pt` holds the replay, so a run resumes exactly. `final.pt` is the same state without the replay: a finished run is never resumed, so resuming from `final.pt` is refused.
+- Replay arrays are saved as tensors (about 7 s for 6.7 GiB), and `--resume` loads the checkpoint to the CPU.
+- A checkpoint with a full replay is several GiB, so these learners checkpoint every 250,000 environment steps by default (PPO: 100,000).
+
+**Defaults** (placeholders until tuned; change them in the study, under `algorithm.params`):
+
+| Setting | `dqn` | `sac` / `sac_discrete` |
+| --- | --- | --- |
+| `total_timesteps` | 4,999,680 | 4,999,680 |
+| `buffer_frames`, `batch_size`, `gamma` | 500,000, 256, 0.995 | 500,000, 256, 0.995 |
+| `learning_starts` | 50,000 | 20,000 |
+| `train_every_env_steps`, `gradient_steps` | 4, 1 | 4, 1 |
+| Learning rates | `learning_rate` 1e-4 | `actor_lr`, `critic_lr`, `alpha_lr` 3e-4 |
+| Target network | hard copy every `target_update_every` 8,000 steps (or `target_update: polyak`, `tau`) | Polyak, `tau` 0.005 |
+| Exploration | ε from 1.0 to 0.05 over `eps_fraction` 0.1 of the budget | α tuned (`autotune`), `init_alpha` 0.1 |
+| Target entropy | — | `sac`: −dim(A); `sac_discrete`: `target_entropy_ratio` 0.98 × log \|A\| |
+| Other | `huber_delta` 1.0, `max_grad_norm` 10 | critic `hidden` 256 |
+
+**The 30 discrete actions** (`discrete30_v1`, used by `dqn`, `sac_discrete` and PPO). Each action is (gas, steer, brake):
+
+| Index | Gas | Steer | Brake |
+| --- | --- | --- | --- |
+| 0 | 0.0 | 0.0 | 1.0 |
+| 1–9 | 0.7 | −0.5, −0.3, −0.2, −0.1, 0, 0.1, 0.2, 0.3, 0.5 | 0.0 |
+| 10–20 | 0.3 | −0.7, −0.5, −0.3, −0.2, −0.1, 0, 0.1, 0.2, 0.3, 0.5, 0.7 | 0.0 |
+| 21–29 | 0.0 | −1.0, −0.6, −0.3, −0.1, 0, 0.1, 0.3, 0.6, 1.0 | 0.0 |
 
 ## Development
 

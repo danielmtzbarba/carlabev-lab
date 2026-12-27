@@ -18,7 +18,7 @@ from carlabev_lab.config.spec import ProtocolRef, RunSpec
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.evaluation.episodes import episode_list
 from carlabev_lab.metrics.aggregate import RunningSummary, summarize_eval_records
-from carlabev_lab.policies.actor import load_policy
+from carlabev_lab.policies.checkpoint import load_policy
 
 
 def _apply_library_override(spec: RunSpec, library_path: Path) -> RunSpec:

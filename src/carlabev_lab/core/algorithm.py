@@ -7,6 +7,10 @@ from pydantic import BaseModel
 
 from carlabev_lab.core.policy import Policy
 
+REPLAY_STATE_KEY = "replay"
+"""Snapshot entry holding a learner's replay memory. Only resuming needs it, so
+the final checkpoint of a run is saved without it."""
+
 
 @dataclass
 class TrainContext:
@@ -17,15 +21,32 @@ class TrainContext:
     envs: Any = None
     protocol: Any = None
     dataset: Any = None
+    frame_stack: int = 1
+    """Frames stacked along the observation's first axis, which replay memory may
+    store one frame at a time; 1 stores observations whole."""
 
 
 class Algorithm(Protocol):
     """One learner. The runner owns evaluation, checkpoints, logging and pruning."""
 
     Params: ClassVar[type[BaseModel]]
+    action_spaces: ClassVar[tuple[str, ...]]
+    """Final action spaces the learner supports: "discrete", "continuous"."""
+    checkpoint_every: ClassVar[int]
+    """Default environment steps between resumable checkpoints."""
     global_step: int
 
     def __init__(self, params: BaseModel, context: TrainContext) -> None: ...
+
+    @staticmethod
+    def budget_unit(params: BaseModel, num_envs: int) -> int:
+        """Environment steps the learner advances by between budget checks.
+
+        A run stops exactly at `total_timesteps` only if it is a multiple of
+        this, which `drl train` requires, so every learner given the same
+        budget trains for the same number of steps.
+        """
+        ...
 
     @property
     def finished(self) -> bool: ...
