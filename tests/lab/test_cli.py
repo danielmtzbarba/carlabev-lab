@@ -31,7 +31,9 @@ def test_train_resume_eval_and_report(monkeypatch, tmp_path):
     assert len(read_episodes(eval_path)) == 2
     assert (run / "episodes" / "train.jsonl").is_file()
     metrics_rows = JsonLines(run / "metrics.jsonl").rows()
-    assert any("diagnostics/clipfrac" in r and "speed/collect_s" in r for r in metrics_rows)
+    assert any(
+        "diagnostics/clipfrac" in r and "speed/collect_s" in r for r in metrics_rows
+    )
     assert any("eval/success" in r and "eval/driving_score" in r for r in metrics_rows)
     train_rows = JsonLinesTable(run / "episodes" / "train.jsonl").rows()
     assert train_rows and "terminated" in train_rows[0] and "truncated" in train_rows[0]
@@ -68,7 +70,10 @@ def test_eval_library_override_updates_db_and_manifest(tmp_path):
             ),
         ),
         algorithm=AlgorithmSpec(name="ppo"),
-        train=ProtocolRef(name="library", params={"manifest": "/tmp/gone/old.manifest.json", "split": "train"}),
+        train=ProtocolRef(
+            name="library",
+            params={"manifest": "/tmp/gone/old.manifest.json", "split": "train"},
+        ),
         eval=EvalSpec(
             protocols=[
                 ProtocolRef(
