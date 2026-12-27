@@ -1,0 +1,132 @@
+# Hyperparameter search for the baselines: PPO, DQN (Double-DQN target) and
+# SAC-Discrete on the 30-action profile, SAC on the 2D continuous action space.
+# Tuning seeds, trained on the navigation_v1 library's train split and
+# evaluated on its tuning split (same environment, scenes and reward as the
+# off-policy baselines and the action and trainer ablation); the chosen values
+# are frozen with drl tune freeze and loaded by claim runs with --hparams.
+#
+# PRELIMINARY SEARCH SPACES. The ranges are centred on each learner's current
+# defaults and on commonly used ranges; they have not yet been checked against
+# the literature, and each one says where it comes from. Check them before any
+# tuning run.
+#
+# Every experiment gets the same tuning budget (trials x seeds x steps): a test
+# enforces it. trials and seeds_per_trial are placeholders until throughput is
+# measured. The update-to-data ratio, batch size and replay size are not
+# searched: they set each trial's compute, so they are fixed by the compute plan.
+# PPO's action space, reward handling and entropy schedule come from the action
+# and trainer ablation and are not searched here.
+# Needs libs/navigation_v1.db (drl scene build --suite navigation_v1).
+study_id: baseline_tuning
+base:
+  seed_namespace: tuning
+  env:
+    reward_profile_id: carl_base_v1
+    obs_mode: bev_semantic
+    semantic_mask_ch: 7-class
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: true
+    scene_library:
+      enabled: true
+      path: libs/navigation_v1.db
+      read_only: true
+      require_hit: true
+  algorithm: {name: ppo}
+  train:
+    name: library
+    params:
+      manifest: libs/navigation_v1.manifest.json
+      split: train
+      order: shuffled
+  eval:
+    protocols:
+    - name: library
+      params:
+        manifest: libs/navigation_v1.manifest.json
+        split: tuning
+        order: sequential
+    policy_mode: deterministic
+  tags: [tuning, navigation]
+  tuning:
+    objective: driving_score
+    trials: 30              # placeholder until throughput is measured
+    seeds_per_trial: 2      # placeholder until throughput is measured
+    budget: 999936          # about 1M: 279 rollouts of 14 x 256 (exact for every learner)
+    eval_every: 124992      # 8 evaluations; the first that can prune is after the warm-up
+    eval_episodes: 50
+    pruner: {kind: median, warmup_fraction: 0.2, startup_trials: 10}
+    sampler: {kind: tpe, seed: 0}
+experiments:
+  ppo:
+    env: {action_profile_id: discrete30_v1}
+    algorithm: {name: ppo}
+    tuning:
+      space:
+        # default 3e-4; range common for PPO (unverified)
+        learning_rate: {type: float, low: 1.0e-5, high: 1.0e-3, log: true}
+        # default 0.015; range around it (unverified)
+        ent_coef: {type: float, low: 0.003, high: 0.05, log: true}
+        # default 0.2; stronger decays, so deterministic evaluation does not stall (unverified)
+        ent_decay_factor: {type: float, low: 0.05, high: 0.5}
+        # default 0.18; range around the usual 0.2 (unverified)
+        clip_coef: {type: float, low: 0.1, high: 0.3}
+        # default 0.9; range up to the usual 0.95 (unverified)
+        gae_lambda: {type: float, low: 0.8, high: 0.98}
+        # default 6 (unverified)
+        update_epochs: {type: categorical, choices: [4, 6, 10]}
+        # default 4 (unverified)
+        num_minibatches: {type: categorical, choices: [4, 8]}
+        # default 256; both keep the budget exact
+        num_steps: {type: categorical, choices: [128, 256]}
+  dqn:
+    env: {action_profile_id: discrete30_v1}
+    algorithm: {name: dqn}
+    tuning:
+      space:
+        # default 1e-4; range common for DQN (unverified)
+        learning_rate: {type: float, low: 1.0e-5, high: 1.0e-3, log: true}
+        # default 8,000 environment steps (unverified)
+        target_update_every: {type: categorical, choices: [2000, 8000, 16000]}
+        # default 0.1 of the budget (unverified)
+        eps_fraction: {type: float, low: 0.05, high: 0.3}
+        # default 0.05 (unverified)
+        eps_end: {type: categorical, choices: [0.01, 0.05]}
+        # default 50,000 environment steps (unverified)
+        learning_starts: {type: categorical, choices: [20000, 50000]}
+        # default 0.995 (unverified)
+        gamma: {type: categorical, choices: [0.99, 0.995]}
+  sac_discrete:
+    env: {action_profile_id: discrete30_v1}
+    algorithm: {name: sac_discrete}
+    tuning:
+      space:
+        # defaults 3e-4; range common for SAC (unverified)
+        actor_lr: {type: float, low: 1.0e-5, high: 1.0e-3, log: true}
+        critic_lr: {type: float, low: 1.0e-5, high: 1.0e-3, log: true}
+        # default 0.005 (unverified)
+        tau: {type: categorical, choices: [0.005, 0.01, 0.02]}
+        # default 0.1 (unverified)
+        init_alpha: {type: float, low: 0.01, high: 0.5, log: true}
+        # default 0.995 (unverified)
+        gamma: {type: categorical, choices: [0.99, 0.995]}
+        # default 0.98 (the SAC-Discrete paper's); lower values keep the training policy less uniform
+        target_entropy_ratio: {type: float, low: 0.3, high: 0.98}
+  sac:
+    env:
+      action_profile_id: continuous_gsb_v1
+      wrappers:
+      - target: carlabev_lab.envs.actions:Continuous2D
+    algorithm: {name: sac}
+    tuning:
+      space:
+        # defaults 3e-4; range common for SAC (unverified)
+        actor_lr: {type: float, low: 1.0e-5, high: 1.0e-3, log: true}
+        critic_lr: {type: float, low: 1.0e-5, high: 1.0e-3, log: true}
+        # default 0.005 (unverified)
+        tau: {type: categorical, choices: [0.005, 0.01, 0.02]}
+        # default 0.1 (unverified)
+        init_alpha: {type: float, low: 0.01, high: 0.5, log: true}
+        # default 0.995 (unverified)
+        gamma: {type: categorical, choices: [0.99, 0.995]}
