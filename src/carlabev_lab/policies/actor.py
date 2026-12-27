@@ -1,9 +1,7 @@
-from pathlib import Path
-
 import numpy as np
 import torch
 
-from carlabev_lab.models.actor_critic import ActorCritic, build_actor_critic
+from carlabev_lab.models.actor_critic import ActorCritic
 
 
 class ActorPolicy:
@@ -23,15 +21,3 @@ class ActorPolicy:
         obs = torch.as_tensor(obs, device=device)
         action = self.model.act(obs, deterministic=self.mode == "deterministic")[1]
         return action.cpu().numpy()
-
-
-def load_policy(
-    checkpoint: Path, *, device: str, deterministic: bool = True
-) -> tuple[ActorPolicy, int]:
-    """A policy and its training step, without building any environment."""
-    state = torch.load(checkpoint, map_location=device, weights_only=False)
-    model = build_actor_critic(state["model_config"]).to(device)
-    model.load_state_dict(state["model"])
-    model.eval()
-    policy = ActorPolicy(model, str(checkpoint), deterministic=deterministic)
-    return policy, state["global_step"]

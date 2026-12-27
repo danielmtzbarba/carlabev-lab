@@ -60,7 +60,7 @@ from carlabev_lab.envs.scene_builder import (
 )
 from carlabev_lab.evaluation.storage import read_episodes
 from carlabev_lab.metrics.aggregate import RATES, summarise, summarize_eval_records
-from carlabev_lab.policies.actor import load_policy
+from carlabev_lab.policies.checkpoint import load_policy
 from carlabev_lab.tracking.provenance import collect_provenance, write_provenance
 from carlabev_lab.tracking.run import RunDirectory
 from carlabev_lab.tracking.seeding import seed_everything, validate_seed
