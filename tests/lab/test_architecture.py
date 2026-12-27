@@ -17,6 +17,7 @@ PACKAGES = (
     "models",
     "policies",
     "metrics",
+    "tuning",
 )
 ALLOWED = {
     "core": {"core"},
@@ -30,6 +31,7 @@ ALLOWED = {
     "models": {"core", "models"},
     "policies": {"core", "models", "policies"},
     "metrics": {"core", "metrics"},
+    "tuning": {"core", "config", "tuning"},
 }
 
 
