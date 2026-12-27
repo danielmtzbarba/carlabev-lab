@@ -236,6 +236,62 @@ Three learners share one off-policy loop (`algorithms/off_policy.py`) and a comp
 | 10–20 | 0.3 | −0.7, −0.5, −0.3, −0.2, −0.1, 0, 0.1, 0.2, 0.3, 0.5, 0.7 | 0.0 |
 | 21–29 | 0.0 | −1.0, −0.6, −0.3, −0.1, 0, 0.1, 0.3, 0.6, 1.0 | 0.0 |
 
+## Hyperparameter tuning
+
+Search on tuning data, freeze the result, and load it in claim runs:
+
+```bash
+uv run --locked drl tune run baseline_tuning dqn --num-envs 14            # one worker
+uv run --locked drl tune freeze baseline_tuning dqn                       # configs/hparams/baseline_tuning_dqn_v1.yaml
+uv run --locked drl train off_policy_baselines dqn --seed 0 --hparams configs/hparams/baseline_tuning_dqn_v1.yaml
+```
+
+**Tuning and evaluation data stay apart.**
+
+- A study's `seed_namespace` decides what it may touch. Training always draws from the library's `train` split.
+- Studies on training seeds (claim runs) never use the `tuning` split, and studies on tuning seeds never use the `eval` split. A specification that mixes them does not load.
+- Only studies on tuning seeds may have a `tuning:` block. `drl train` never prunes, even on such a study.
+
+**The `tuning:` block.**
+
+- **What is optimised:** `objective`, a metric the periodic evaluation reports; its direction is known, so it is not declared.
+- **Trials and budget:** `trials`, `seeds_per_trial` and `budget` (the environment steps of each trial seed).
+- **Evaluation:** `eval_every` and `eval_episodes`.
+- **Search:** `pruner` (`median` with a `warmup_fraction` of the budget, and `startup_trials`; or `none`), `sampler` (`tpe` or `random`, seeded), and `space`: per learner parameter, `float` or `int` (optionally `log`) with `low`/`high`, or `categorical` with `choices`.
+- A study's `base` can hold the shared settings and each experiment its own `space`.
+
+`drl config validate` refuses:
+
+- objectives without a known direction;
+- parameters the learner does not have, or values it rejects;
+- budgets a trial could not reach exactly for some discrete choice (checked for 14 environments; `drl tune run` checks again for the number it runs with).
+
+**How trials run.**
+
+- Every trial trains the same tuning seeds (10000, 10001, …), so configurations are compared on identical seeds.
+- The first seed reports its objective after each periodic evaluation, keyed by environment step, and may be pruned once the warm-up is over. Trials that survive train the other seeds, and a trial's value is their mean.
+- Trials train exactly as `drl train` does, each seed in `runs/tuning/<study>/<experiment>/trial_NNNN/seed_S`, whose `config.yaml` records the sampled values. A trial checkpoints only at its end: trials are not resumed.
+- The study is an Optuna journal file, `results/<simulator version>/tuning/<study>/<experiment>.journal`, which works on shared filesystems. It records the search it was created for, and reopening it with a different search is refused; only `trials` may grow.
+
+**Several workers** can share one study, e.g. a Slurm array running the same `drl tune run` command.
+
+- Each worker offsets the sampler seed by `--worker` (default: the array index), so workers do not repeat trials.
+- Workers stop once the study has `trials` finished (complete or pruned) trials. `--trials` caps one worker.
+
+**Stopped and dead workers.** The journal storage has no heartbeat of its own.
+
+- Each running trial keeps a heartbeat file (`<experiment>.alive/`) fresh every `--heartbeat-interval` seconds (60).
+- Before each trial, a worker fails the running trials whose heartbeat is older than `--stale-after` seconds (600) and queues their parameters again, once. A retry that dies is not retried again.
+- SIGTERM (e.g. a Slurm time limit) fails and re-queues the worker's own trial, and the worker exits with 143.
+- Failed trials do not count towards `trials`. The partial run folder of a dead trial is left on disk.
+
+**Freezing and loading.**
+
+- `drl tune freeze` writes the best trial's parameters with its value, seeds, per-seed values, the study file's hash and the simulator version, to the next free `configs/hparams/<study>_<experiment>_vN.yaml`. It never overwrites.
+- `drl train --hparams` merges those parameters into the experiment's (the experiment keeps its own budget), refuses a file for another algorithm, and records the file and its hash in the run's `config.yaml`. Resuming with a different file is refused.
+
+The `baseline_tuning` study tunes PPO, DQN, SAC-Discrete and SAC with the same tuning budget; a test enforces the equal budget. Its search spaces are preliminary (see the study file). It does not search the update-to-data ratio, batch size or replay size, which set each trial's compute.
+
 ## Development
 
 ```bash
