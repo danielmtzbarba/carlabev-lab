@@ -73,6 +73,11 @@ class EvalSpec(Spec):
     policy_mode: str = "deterministic"
 
 
+# The library split each seed namespace must never use: claims are not tuned
+# on, and tuning never sees, the evaluation scenes.
+FORBIDDEN_SPLIT = {"train": "tuning", "tuning": "eval"}
+
+
 class RunSpec(Spec):
     study_id: str
     experiment: str
@@ -101,4 +106,24 @@ class RunSpec(Spec):
                 "library protocol requires read_only=True and require_hit=True "
                 "(add tag 'exploratory' to opt out)"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _splits_follow_the_seed_namespace(self):
+        """Tuning and evaluation never share scenes: training always draws from
+        the library's train split; runs on training seeds (claims) never touch
+        the tuning split, and tuning runs never touch the evaluation split."""
+        if self.train.name == "library" and self.train.params.get("split") != "train":
+            raise ValueError(
+                f"training draws from the library's train split, not "
+                f"{self.train.params.get('split')!r}"
+            )
+        forbidden = FORBIDDEN_SPLIT[self.seed_namespace]
+        for ref in self.eval.protocols:
+            if ref.name == "library" and ref.params.get("split") == forbidden:
+                raise ValueError(
+                    f"runs on {self.seed_namespace} seeds must not evaluate on the "
+                    f"library's {forbidden} split (tuning and evaluation data are "
+                    "kept apart)"
+                )
         return self
