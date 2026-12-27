@@ -11,7 +11,7 @@ from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.core.algorithm import TrainContext
-from carlabev_lab.envs.factory import build_vector_env
+from carlabev_lab.envs.factory import build_vector_env, replay_frame_stack
 from carlabev_lab.envs.protocols import build_protocol
 from carlabev_lab.metrics.aggregate import summarize_eval_records
 from carlabev_lab.tracking.provenance import write_provenance
@@ -90,7 +90,13 @@ def main(argv: list[str]) -> None:
         num_envs=num_envs,
     )
     with closing(envs):
-        context = TrainContext(rng, device, envs=envs, protocol=protocol)
+        context = TrainContext(
+            rng,
+            device,
+            envs=envs,
+            protocol=protocol,
+            frame_stack=replay_frame_stack(spec.env),
+        )
         algorithm = algorithm_class(params, context)
         episodes = JsonLinesTable(run.episodes / "train.jsonl")
         metrics_sink = JsonLines(run.root / "metrics.jsonl")

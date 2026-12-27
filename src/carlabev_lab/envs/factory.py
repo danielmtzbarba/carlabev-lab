@@ -77,6 +77,15 @@ def run_config(
     return RunConfig(env=env_config(spec), num_envs=num_envs, seed=seed, **recording)
 
 
+def replay_frame_stack(spec: EnvSpec) -> int:
+    """Frames a replay memory may split each observation into.
+
+    ``stack`` observations are ``frame_stack`` frames along the first axis;
+    fused temporal modes mix frames into channels and are stored whole.
+    """
+    return spec.frame_stack if spec.temporal_fusion_mode == "stack" else 1
+
+
 def _wrapper(ref: WrapperRef):
     module, name = ref.target.split(":")
     return getattr(importlib.import_module(module), name)

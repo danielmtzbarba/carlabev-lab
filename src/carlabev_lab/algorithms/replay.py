@@ -295,18 +295,29 @@ class ReplayBuffer:
         history = np.maximum(start, rows - self.frame_stack + 1) >= self._oldest()
         return inside & complete & history
 
-    def _stack(self, rows, slots, start, final=None) -> np.ndarray:
-        """Frame stacks whose newest frame is at ``rows`` (or is ``final``)."""
+    def _gather(self, rows, slots, start, final=None) -> np.ndarray:
+        """Encoded frames ``(B, frame_stack, frame_bytes)`` of the stacks whose
+        newest frame is at ``rows`` (or is ``final``), oldest first."""
         offsets = np.arange(self.frame_stack - 1, -1, -1)
         frame_rows = np.maximum(rows[:, None] - offsets[None, :], start[:, None])
         packed = self.frames[frame_rows % self.rows, slots[:, None]]
         if final is not None:
             packed[:, -1] = final
-        frames = self._decode(packed)
-        return frames.reshape(len(rows), *self.obs_shape)
+        return packed
 
-    def get(self, rows: np.ndarray, slots: np.ndarray) -> dict[str, np.ndarray]:
-        """The transitions at absolute ``rows`` of ``slots``; they must be valid."""
+    def decode(self, packed: np.ndarray) -> np.ndarray:
+        """Observations ``(B, *obs_shape)`` as ``uint8`` from gathered frames."""
+        return self._decode(packed).reshape(len(packed), *self.obs_shape)
+
+    def get(
+        self, rows: np.ndarray, slots: np.ndarray, *, packed: bool = False
+    ) -> dict[str, np.ndarray]:
+        """The transitions at absolute ``rows`` of ``slots``; they must be valid.
+
+        With ``packed=True`` the observations stay encoded,
+        ``(B, frame_stack, frame_bytes)``, for decoding elsewhere (e.g. on the
+        learner's device): about 8x less data to move for binary masks.
+        """
         rows, slots = np.asarray(rows, np.int64), np.asarray(slots, np.int64)
         if not self.valid(rows, slots).all():
             raise IndexError("Some requested transitions are not stored whole")
@@ -315,30 +326,24 @@ class ReplayBuffer:
         boundary = self.boundary[ring, slots]
         # The next stack ends at the next row of the same episode or, after a
         # boundary, at the stored final frame.
-        next_obs = np.empty((len(rows), *self.obs_shape), np.uint8)
-        inner = ~boundary
-        if inner.any():
-            next_obs[inner] = self._stack(rows[inner] + 1, slots[inner], start[inner])
-        if boundary.any():
-            ends = np.flatnonzero(boundary)
-            final = np.stack(
-                [self.finals[self._key(int(rows[i]), int(slots[i]))] for i in ends]
-            )
-            next_obs[boundary] = self._stack(
-                rows[boundary] + 1, slots[boundary], start[boundary], final
-            )
+        next_packed = self._gather(rows + 1, slots, start)
+        ends = np.flatnonzero(boundary)
+        for i in ends:
+            next_packed[i, -1] = self.finals[self._key(int(rows[i]), int(slots[i]))]
+        obs_packed = self._gather(rows, slots, start)
+        decode = (lambda x: x) if packed else self.decode
         return {
-            "obs": self._stack(rows, slots, start),
+            "obs": decode(obs_packed),
             "actions": self.actions[ring, slots],
             "rewards": self.rewards[ring, slots],
             "terminated": self.terminated[ring, slots],
             "truncated": self.truncated[ring, slots],
-            "next_obs": next_obs,
+            "next_obs": decode(next_packed),
             "rows": rows,
             "slots": slots,
         }
 
-    def sample(self, batch_size: int) -> dict[str, np.ndarray]:
+    def sample(self, batch_size: int, *, packed: bool = False) -> dict[str, np.ndarray]:
         """Uniform over the stored whole transitions (rejection sampling)."""
         if self.written == 0:
             raise ValueError("The replay buffer is empty")
@@ -361,7 +366,7 @@ class ReplayBuffer:
                     raise ValueError("No complete transition is stored yet")
             rows = np.concatenate([rows, candidate_rows[keep]])
             slots = np.concatenate([slots, candidate_slots[keep]])
-        return self.get(rows[:batch_size], slots[:batch_size])
+        return self.get(rows[:batch_size], slots[:batch_size], packed=packed)
 
     # --- resume ------------------------------------------------------------
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import torch
 
-from carlabev_lab.core.algorithm import Algorithm
+from carlabev_lab.core.algorithm import REPLAY_STATE_KEY, Algorithm
 
 
 class Periodic:
@@ -46,11 +46,15 @@ class Logging:
             sink.close()
 
 
-def save_checkpoint(algorithm: Algorithm, path: Path) -> None:
+def _save(state: dict, path: Path) -> None:
     """Atomic, so an interrupted job never leaves a half-written file."""
     partial = path.with_suffix(".tmp")
-    torch.save(algorithm.snapshot(), partial)
+    torch.save(state, partial)
     os.replace(partial, path)
+
+
+def save_checkpoint(algorithm: Algorithm, path: Path) -> None:
+    _save(algorithm.snapshot(), path)
 
 
 class Checkpoint:
@@ -63,8 +67,11 @@ class Checkpoint:
             save_checkpoint(algorithm, self.directory / "last.pt")
 
     def on_end(self, algorithm: Algorithm):
-        for name in ("last.pt", "final.pt"):
-            save_checkpoint(algorithm, self.directory / name)
+        state = algorithm.snapshot()
+        _save(state, self.directory / "last.pt")
+        # A finished run is never resumed: its final checkpoint skips the replay.
+        state.pop(REPLAY_STATE_KEY, None)
+        _save(state, self.directory / "final.pt")
 
 
 class Evaluation:

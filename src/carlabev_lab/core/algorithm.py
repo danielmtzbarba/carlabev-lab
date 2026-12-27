@@ -7,6 +7,10 @@ from pydantic import BaseModel
 
 from carlabev_lab.core.policy import Policy
 
+REPLAY_STATE_KEY = "replay"
+"""Snapshot entry holding a learner's replay memory. Only resuming needs it, so
+the final checkpoint of a run is saved without it."""
+
 
 @dataclass
 class TrainContext:
@@ -17,6 +21,9 @@ class TrainContext:
     envs: Any = None
     protocol: Any = None
     dataset: Any = None
+    frame_stack: int = 1
+    """Frames stacked along the observation's first axis, which replay memory may
+    store one frame at a time; 1 stores observations whole."""
 
 
 class Algorithm(Protocol):
