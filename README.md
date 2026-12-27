@@ -44,6 +44,7 @@ uv run --locked drl report tables --runs runs --name eval
 ```
 
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
+- `algorithm.params.total_timesteps` must be a multiple of the steps a learner advances by between budget checks (PPO: `num_envs × num_steps`, 14 × 256 = 3,584 by default; off-policy learners: `num_envs`), so every learner given the same budget trains for exactly that many steps. `drl train` refuses other values and names the nearest valid ones. The default, 4,999,680 = 1,395 × 3,584, is valid with 1, 2, 7 or 14 environments.
 - On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so `--checkpoint-every` is part of the run.
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
@@ -171,7 +172,7 @@ Seeds come from disjoint ranges (`tracking/seeding.py`), so decision-making runs
 
 `drl train` refuses a seed outside its study's namespace before creating anything.
 
-The `action_trainer_ablation` study crosses the four non-Gaussian action spaces above with reward clipping or normalisation, return normalisation off or on, and three entropy schedules (`ent_coef` 0.015 with cosine decay to 0.2× or 0.5×, or constant): 48 experiments of 1M steps. `tools/action_trainer_ablation.py` writes the YAML; edit the tool, not the file. It needs the `navigation_v1` library (see [Scene libraries](#scene-libraries)). With tuning seeds 10000–10004:
+The `action_trainer_ablation` study crosses the four non-Gaussian action spaces above with reward clipping or normalisation, return normalisation off or on, and three entropy schedules (`ent_coef` 0.015 with cosine decay to 0.2× or 0.5×, or constant): 48 experiments of 999,936 steps (279 rollouts of 14 × 256, about 1M). `tools/action_trainer_ablation.py` writes the YAML; edit the tool, not the file. It needs the `navigation_v1` library (see [Scene libraries](#scene-libraries)). With tuning seeds 10000–10004:
 
 ```bash
 mkdir -p logs

@@ -75,7 +75,7 @@ def test_every_experiment_has_the_fixed_settings(specs):
     for name, spec in specs.items():
         params = PPO.Params.model_validate(spec.algorithm.params)
         assert spec.seed_namespace == "tuning", name
-        assert params.total_timesteps == 1_000_000, name
+        assert params.total_timesteps == 999_936, name  # 279 rollouts of 14 x 256
         assert params.ent_coef == 0.015, name
         assert spec.train.name == "library" and spec.train.params["split"] == "train"
         (evaluation,) = spec.eval.protocols

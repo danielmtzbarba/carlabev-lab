@@ -70,7 +70,7 @@ HEADER = """\
 # (discrete30_v1, its 16- and 10-action subsets, 2D continuous with a Beta head)
 # x reward clip/normalize x return normalisation off/on x 3 entropy schedules.
 # Decision-making runs: tuning seeds (10000-10004), trained on the library's
-# train split and evaluated on its tuning split, 1M steps, curriculum off.
+# train split and evaluated on its tuning split, 999,936 steps (about 1M), curriculum off.
 # Needs libs/navigation_v1.db (drl scene build --suite navigation_v1).
 """
 
@@ -115,7 +115,7 @@ def build() -> dict:
             },
             "algorithm": {
                 "name": "ppo",
-                "params": {"total_timesteps": 1_000_000, "ent_coef": 0.015},
+                "params": {"total_timesteps": 999_936, "ent_coef": 0.015},
             },
             "train": {
                 "name": "library",

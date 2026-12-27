@@ -20,7 +20,9 @@ MIN_MINIBATCH = 256
 class Params(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    total_timesteps: int = 5_000_000
+    total_timesteps: int = 4_999_680
+    """Environment steps; a multiple of `num_envs * num_steps` (1,395 rollouts
+    of 14 x 256), so the run stops exactly there."""
     learning_rate: float = 3e-4
     anneal_lr: bool = True
     gamma: float = 0.995
@@ -123,6 +125,11 @@ class PPO:
         self.log_probs, self.rewards, self.dones, self.values = (
             torch.zeros(steps, device=self.device) for _ in range(4)
         )
+
+    @staticmethod
+    def budget_unit(params: Params, num_envs: int) -> int:
+        """Whole rollouts: the budget is rounded down to them otherwise."""
+        return num_envs * params.num_steps
 
     @property
     def finished(self) -> bool:

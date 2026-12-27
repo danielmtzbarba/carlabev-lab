@@ -174,7 +174,7 @@ def stored(replay):
 
 
 @pytest.mark.unit
-def test_environment_steps_are_counted_as_ppo_counts_them():
+def test_each_vector_step_counts_num_envs_environment_steps():
     learner, envs = probe(total_timesteps=3 * 12, steps_per_iteration=5)
     seen = []
     while not learner.finished:
@@ -183,6 +183,79 @@ def test_environment_steps_are_counted_as_ppo_counts_them():
     # num_envs per vector step; the last iteration stops at the budget.
     assert seen == [15, 30, 36]
     assert envs.steps == 12
+
+
+class NeverEnding:
+    """Vector env for PPO's CNN: episodes never end."""
+
+    single_observation_space = gym.spaces.Box(0.0, 1.0, (4, 36, 36), np.float32)
+    single_action_space = gym.spaces.Discrete(3)
+
+    def __init__(self, num_envs):
+        self.num_envs = num_envs
+
+    def reset(self, seed=None, options=None):
+        return np.zeros((self.num_envs, 4, 36, 36), np.float32), {}
+
+    def step(self, actions):
+        stop = np.zeros(self.num_envs, bool)
+        obs = np.zeros((self.num_envs, 4, 36, 36), np.float32)
+        return obs, np.zeros(self.num_envs), stop, stop, {"episode_info": {}}
+
+
+def ppo_steps(total, num_envs, num_steps):
+    from carlabev_lab.algorithms.ppo import PPO
+
+    params = PPO.Params(
+        total_timesteps=total, num_steps=num_steps, channels=[8, 8, 8], fc_size=8
+    )
+    context = TrainContext(
+        np.random.default_rng(0),
+        "cpu",
+        envs=NeverEnding(num_envs),
+        protocol=Protocol(num_envs),
+    )
+    ppo = PPO(params, context)
+    while not ppo.finished:
+        ppo.step()
+    return ppo.global_step, PPO.budget_unit(params, num_envs)
+
+
+@pytest.mark.unit
+def test_ppo_and_off_policy_train_exactly_the_same_valid_budget():
+    """Both learners run for real: a budget that is a multiple of PPO's rollout
+    (num_envs x num_steps) is where both stop; another one is not."""
+    from carlabev_lab.cli.train import check_budget
+    from carlabev_lab.algorithms.ppo import PPO
+
+    ppo, unit = ppo_steps(total=3 * 16, num_envs=2, num_steps=8)
+    learner, _ = probe(num_envs=2, total_timesteps=3 * 16, learning_starts=10**9)
+    while not learner.finished:
+        learner.step()
+    assert ppo == learner.global_step == 48 and unit == 16
+
+    # 50 would stop PPO at 48 and the off-policy loop at 50: refused for PPO.
+    assert ppo_steps(total=50, num_envs=2, num_steps=8)[0] == 48
+    with pytest.raises(SystemExit, match="Use 48 or 64"):
+        check_budget(PPO, PPO.Params(total_timesteps=50, num_steps=8), num_envs=2)
+    check_budget(Probe, OffPolicyParams(total_timesteps=50), num_envs=2)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("num_envs", [1, 2, 7, 14])
+def test_default_and_study_budgets_are_exact_for_every_learner(num_envs):
+    from carlabev_lab.algorithms.ppo import PPO
+    from carlabev_lab.cli.train import check_budget
+    from carlabev_lab.config.loader import load_studies
+
+    check_budget(PPO, PPO.Params(), num_envs)
+    check_budget(Probe, OffPolicyParams(), num_envs)
+    assert PPO.Params().total_timesteps == OffPolicyParams().total_timesteps
+    for experiments in load_studies(ROOT / "configs" / "studies").values():
+        for spec in experiments.values():
+            check_budget(
+                PPO, PPO.Params.model_validate(spec.algorithm.params), num_envs
+            )
 
 
 @pytest.mark.unit

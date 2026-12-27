@@ -30,8 +30,9 @@ class OffPolicyParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    total_timesteps: int = 5_000_000
-    """Environment steps, counted over all envs as for PPO."""
+    total_timesteps: int = 4_999_680
+    """Environment steps, counted over all envs as for PPO; the same default
+    budget as PPO's."""
     buffer_frames: int = 500_000
     """Replay capacity in environment steps (frames) over all envs."""
     batch_size: int = 256
@@ -136,6 +137,11 @@ class OffPolicy(ABC):
     def schedule_metrics(self) -> dict[str, float]:
         """Current values of scheduled settings (e.g. exploration)."""
         return {}
+
+    @staticmethod
+    def budget_unit(params: OffPolicyParams, num_envs: int) -> int:
+        """One vector step: the last one would otherwise overshoot the budget."""
+        return num_envs
 
     # --- shared loop -------------------------------------------------------
 

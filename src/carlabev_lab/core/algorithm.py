@@ -34,6 +34,16 @@ class Algorithm(Protocol):
 
     def __init__(self, params: BaseModel, context: TrainContext) -> None: ...
 
+    @staticmethod
+    def budget_unit(params: BaseModel, num_envs: int) -> int:
+        """Environment steps the learner advances by between budget checks.
+
+        A run stops exactly at `total_timesteps` only if it is a multiple of
+        this, which `drl train` requires, so every learner given the same
+        budget trains for the same number of steps.
+        """
+        ...
+
     @property
     def finished(self) -> bool: ...
 

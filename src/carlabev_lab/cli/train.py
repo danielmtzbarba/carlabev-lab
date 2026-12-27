@@ -35,6 +35,21 @@ def override(spec: RunSpec, assignments: list[str]) -> RunSpec:
     return RunSpec.model_validate(data)
 
 
+def check_budget(algorithm_class, params, num_envs: int) -> None:
+    """Refuse a budget the learner would round: compared learners given the
+    same `total_timesteps` must train for exactly that many steps."""
+    unit = algorithm_class.budget_unit(params, num_envs)
+    total = params.total_timesteps
+    if total % unit:
+        lower, upper = total // unit * unit, (total // unit + 1) * unit
+        raise SystemExit(
+            f"total_timesteps={total:,} is not a multiple of {unit:,} environment "
+            f"steps per update cycle with {num_envs} envs, so the run would stop "
+            f"elsewhere. Use {lower:,} or {upper:,} "
+            "(e.g. --set algorithm.params.total_timesteps=...)."
+        )
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="drl train")
     parser.add_argument("study")
@@ -80,6 +95,7 @@ def main(argv: list[str]) -> None:
     algorithm_class = ALGORITHMS.get(spec.algorithm.name)
     params = algorithm_class.Params.model_validate(spec.algorithm.params)
     if not args.resume:
+        check_budget(algorithm_class, params, num_envs)
         run.create(spec, args.seed, repo=Path.cwd(), num_envs=num_envs)
 
     envs = build_vector_env(spec.env, num_envs=num_envs, seed=args.seed)
