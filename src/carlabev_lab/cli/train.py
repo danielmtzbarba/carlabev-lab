@@ -1,4 +1,5 @@
 import argparse
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -113,7 +114,6 @@ def main(argv: list[str]) -> None:
         raise SystemExit("--set changes the experiment: give the run a --name")
 
     device = pick_device(args.device)
-    rng = seed_everything(args.seed, deterministic=args.deterministic)
     algorithm_class = ALGORITHMS.get(spec.algorithm.name)
     params = algorithm_class.Params.model_validate(spec.algorithm.params)
     checkpoint_every = checkpoint_interval(
@@ -129,10 +129,59 @@ def main(argv: list[str]) -> None:
             checkpoint_every=checkpoint_every,
         )
 
-    envs = build_vector_env(spec.env, num_envs=num_envs, seed=args.seed)
+    periodic = default_eval_count(spec, args.eval_episodes)
+    run_training(
+        spec,
+        args.seed,
+        run,
+        algorithm_class=algorithm_class,
+        params=params,
+        device=device,
+        deterministic=args.deterministic,
+        num_envs=num_envs,
+        eval_envs=args.eval_envs,
+        eval_every=args.eval_every,
+        periodic_episodes=periodic,
+        final_episodes=(
+            args.final_eval_episodes
+            if args.final_eval_episodes is not None
+            else periodic
+        ),
+        checkpoint_every=checkpoint_every,
+        resume=args.resume,
+    )
+
+
+def run_training(
+    spec: RunSpec,
+    seed: int,
+    run: RunDirectory,
+    *,
+    algorithm_class,
+    params,
+    device: str,
+    num_envs: int,
+    eval_envs: int,
+    eval_every: int,
+    periodic_episodes: int | None,
+    final_episodes: int | None,
+    checkpoint_every: int,
+    deterministic: bool = False,
+    resume: bool = False,
+    on_evaluation: Callable[[int, dict, bool], None] | None = None,
+) -> dict[str, float]:
+    """Train one run in ``run`` (created, or resumed) and return the summary of
+    its final evaluation.
+
+    ``on_evaluation(step, summary, finished)`` is called after every periodic
+    and the final evaluation; hyperparameter tuning reports and prunes there.
+    """
+    rng = seed_everything(seed, deterministic=deterministic)
+    final: dict[str, float] = {}
+    envs = build_vector_env(spec.env, num_envs=num_envs, seed=seed)
     protocol = build_protocol(
         spec.train,
-        seed=args.seed,
+        seed=seed,
         key=f"{spec.study_id}:train",
         num_envs=num_envs,
     )
@@ -147,7 +196,7 @@ def main(argv: list[str]) -> None:
         algorithm = algorithm_class(params, context)
         episodes = JsonLinesTable(run.episodes / "train.jsonl")
         metrics_sink = JsonLines(run.root / "metrics.jsonl")
-        if args.resume:
+        if resume:
             # Loaded to the CPU: a replay memory of several GiB must not pass
             # through the GPU; `restore` puts each network on its device.
             state = torch.load(
@@ -161,13 +210,6 @@ def main(argv: list[str]) -> None:
                 Path.cwd(),
             )
 
-        periodic = default_eval_count(spec, args.eval_episodes)
-        final = (
-            args.final_eval_episodes
-            if args.final_eval_episodes is not None
-            else periodic
-        )
-
         sinks = [
             metrics_sink,
             TensorBoard(run.root / "tensorboard"),
@@ -179,23 +221,34 @@ def main(argv: list[str]) -> None:
                 learner.policy(),
                 spec,
                 run.episodes / f"{name}.parquet",
-                episodes=final if learner.finished else periodic,
-                num_envs=args.eval_envs,
-                seed=args.seed,
+                episodes=final_episodes if learner.finished else periodic_episodes,
+                num_envs=eval_envs,
+                seed=seed,
                 step=learner.global_step,
-                run_id=f"{spec.study_id}/{spec.experiment}/seed_{args.seed}",
+                run_id=f"{spec.study_id}/{spec.experiment}/seed_{seed}",
             )
             summary = summarize_eval_records(records)
             if summary:
                 for sink in sinks:
                     sink.log(summary, learner.global_step)
+            if learner.finished:
+                final.update(summary)
+            if on_evaluation is not None:
+                on_evaluation(learner.global_step, summary, learner.finished)
 
         start = algorithm.global_step
-        train(
-            algorithm,
-            [
-                Logging(sinks, episodes),
-                Evaluation(periodic_evaluation, args.eval_every, start),
-                Checkpoint(run.checkpoints, checkpoint_every, start),
-            ],
-        )
+        try:
+            train(
+                algorithm,
+                [
+                    Logging(sinks, episodes),
+                    Evaluation(periodic_evaluation, eval_every, start),
+                    Checkpoint(run.checkpoints, checkpoint_every, start),
+                ],
+            )
+        except BaseException:
+            # A pruned trial or a crash skips Logging.on_end: close the sinks.
+            for sink in sinks:
+                sink.close()
+            raise
+    return final
