@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -51,6 +52,31 @@ def check_budget(algorithm_class, params, num_envs: int) -> None:
         )
 
 
+def load_hparams(path: Path) -> dict:
+    """A frozen hyperparameter file and its hash, for the run's record."""
+    document = yaml.safe_load(path.read_text())
+    return {
+        "file": str(path),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "algorithm": document["algorithm"],
+        "params": document["params"],
+        "study": document.get("study"),
+        "trial": document.get("trial"),
+    }
+
+
+def apply_hparams(spec: RunSpec, frozen: dict) -> RunSpec:
+    """The study's run with the frozen parameters; the result is validated again."""
+    if frozen["algorithm"] != spec.algorithm.name:
+        raise SystemExit(
+            f"{frozen['file']} holds {frozen['algorithm']} parameters; this "
+            f"experiment trains {spec.algorithm.name}"
+        )
+    document = spec.model_dump()
+    document["algorithm"]["params"] = {**spec.algorithm.params, **frozen["params"]}
+    return RunSpec.model_validate(document)
+
+
 def checkpoint_interval(
     requested: int | None, saved: dict | None, algorithm_class
 ) -> int:
@@ -78,6 +104,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--deterministic", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument(
+        "--hparams",
+        type=Path,
+        help="frozen hyperparameters (drl tune freeze) merged into algorithm.params",
+    )
     parser.add_argument("--name", help="suffix for the run folder, e.g. with --set")
     parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
     parser.add_argument("--runs", type=Path, default=Path("runs"))
@@ -101,6 +132,9 @@ def main(argv: list[str]) -> None:
     if args.name:
         spec = spec.model_copy(update={"experiment": f"{spec.experiment}-{args.name}"})
     spec = override(spec, args.set)
+    frozen = load_hparams(args.hparams) if args.hparams else None
+    if frozen is not None:
+        spec = apply_hparams(spec, frozen)
     # Checked before anything is created: the study fixes the seed range.
     validate_seed(args.seed, spec.seed_namespace)
     run = RunDirectory.for_run(args.runs, spec, args.seed)
@@ -110,6 +144,12 @@ def main(argv: list[str]) -> None:
     if args.resume:
         saved = yaml.safe_load(run.config.read_text())
         spec, num_envs = RunSpec.model_validate(saved["spec"]), saved["num_envs"]
+        recorded = (saved.get("hparams") or {}).get("sha256")
+        if frozen is not None and frozen["sha256"] != recorded:
+            raise SystemExit(
+                "This run was created with other hyperparameters; resume it "
+                "without --hparams (its parameters are in its config.yaml)"
+            )
     elif args.set and not args.name:
         raise SystemExit("--set changes the experiment: give the run a --name")
 
@@ -127,6 +167,7 @@ def main(argv: list[str]) -> None:
             repo=Path.cwd(),
             num_envs=num_envs,
             checkpoint_every=checkpoint_every,
+            **({"hparams": frozen} if frozen is not None else {}),
         )
 
     periodic = default_eval_count(spec, args.eval_episodes)
