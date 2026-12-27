@@ -76,6 +76,7 @@ def _explained_variance(y_pred: np.ndarray, y_true: np.ndarray) -> float:
 class PPO:
     Params = Params
     action_spaces = ("discrete", "continuous")
+    checkpoint_every = 100_000
 
     def __init__(self, params: Params, context: TrainContext):
         self.params = params

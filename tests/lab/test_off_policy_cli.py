@@ -85,6 +85,23 @@ def test_the_baseline_study_pairs_each_learner_with_its_action_space():
         check(spec)
 
 
+@pytest.mark.unit
+def test_the_checkpoint_interval_is_the_learners_unless_set_and_kept_on_resume():
+    from carlabev_lab.cli.train import checkpoint_interval
+
+    ppo, dqn = ALGORITHMS.get("ppo"), ALGORITHMS.get("dqn")
+    assert checkpoint_interval(None, None, ppo) == 100_000
+    assert checkpoint_interval(None, None, dqn) == 250_000
+    assert checkpoint_interval(50_000, None, dqn) == 50_000
+    # Resuming keeps the recorded interval and refuses another one.
+    assert checkpoint_interval(None, {"checkpoint_every": 200_000}, dqn) == 200_000
+    assert checkpoint_interval(200_000, {"checkpoint_every": 200_000}, dqn) == 200_000
+    with pytest.raises(SystemExit, match="would change it"):
+        checkpoint_interval(100_000, {"checkpoint_every": 200_000}, dqn)
+    # Runs created before the interval was recorded resume as before.
+    assert checkpoint_interval(None, {"num_envs": 14}, ppo) == 100_000
+
+
 def checkpoints(tmp_path, name, envs):
     cls = ALGORITHMS.get(name)
     extra = {"hidden": 16} if name.startswith("sac") else {}
@@ -164,6 +181,11 @@ def test_train_resume_and_eval_through_the_cli(monkeypatch, tmp_path, name):
     assert last["global_step"] == 64
     assert len(read_episodes(run / "episodes" / "eval.parquet")) == 2
 
+    assert yaml.safe_load((run / "config.yaml").read_text())["checkpoint_every"] == 32
+    with pytest.raises(SystemExit, match="checkpoints every 32 steps"):
+        train.main(
+            experiment + size + studies + ["--resume", "--checkpoint-every", "64"]
+        )
     train.main(experiment + size + studies + ["--resume"])  # restores the replay
     evaluate.main(
         [str(run), "--episodes", "2", "--num-envs", "1", "--device", "cpu"]

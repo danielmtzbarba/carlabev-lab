@@ -45,7 +45,7 @@ uv run --locked drl report tables --runs runs --name eval
 
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
 - `algorithm.params.total_timesteps` must be a multiple of the steps a learner advances by between budget checks (PPO: `num_envs × num_steps`, 14 × 256 = 3,584 by default; off-policy learners: `num_envs`), so every learner given the same budget trains for exactly that many steps. `drl train` refuses other values and names the nearest valid ones. The default, 4,999,680 = 1,395 × 3,584, is valid with 1, 2, 7 or 14 environments.
-- On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so `--checkpoint-every` is part of the run.
+- On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
 - `drl report aggregate` writes, per group (`study/experiment`) and metric, the mean ± std across seeds and the interquartile mean (IQM) with a 95% stratified bootstrap interval to `results/summary.csv`. `--task-key` sets the strata (default `suite,family,profile,variant`), `--metrics` selects metrics, `--reps` and `--seed` set the bootstrap. `--compare A B` adds the probability that A is better than B on every selected metric (`results/summary_compare.csv`); for metrics where lower is better it is computed on negated scores, so it always reads "A is better". Both groups must have results on the same strata.
@@ -211,7 +211,7 @@ Three learners share one off-policy loop (`algorithms/off_policy.py`) and a comp
 
 - `last.pt` holds the replay, so a run resumes exactly. `final.pt` is the same state without the replay: a finished run is never resumed, so resuming from `final.pt` is refused.
 - Replay arrays are saved as tensors (about 7 s for 6.7 GiB), and `--resume` loads the checkpoint to the CPU.
-- A checkpoint with a full replay is several GiB, so `--checkpoint-every` for these learners is worth setting well above its default.
+- A checkpoint with a full replay is several GiB, so these learners checkpoint every 250,000 environment steps by default (PPO: 100,000).
 
 **Defaults** (placeholders until tuned; change them in the study, under `algorithm.params`):
 

@@ -50,6 +50,22 @@ def check_budget(algorithm_class, params, num_envs: int) -> None:
         )
 
 
+def checkpoint_interval(
+    requested: int | None, saved: dict | None, algorithm_class
+) -> int:
+    """Steps between checkpoints. Saving one restarts the episodes, so the
+    interval is part of a run: a resumed run keeps the one it was created with."""
+    recorded = (saved or {}).get("checkpoint_every")
+    if recorded is not None:
+        if requested is not None and requested != recorded:
+            raise SystemExit(
+                f"This run checkpoints every {recorded:,} steps; resuming with "
+                f"{requested:,} would change it. Drop --checkpoint-every."
+            )
+        return recorded
+    return requested if requested is not None else algorithm_class.checkpoint_every
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="drl train")
     parser.add_argument("study")
@@ -64,7 +80,12 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--name", help="suffix for the run folder, e.g. with --set")
     parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
     parser.add_argument("--runs", type=Path, default=Path("runs"))
-    parser.add_argument("--checkpoint-every", type=int, default=100_000)
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        help="environment steps between checkpoints (default: the learner's); "
+        "recorded with the run, as checkpoints restart the episodes",
+    )
     parser.add_argument("--eval-every", type=int, default=1_000_000)
     parser.add_argument("--eval-episodes", type=int, help="default: from the study")
     parser.add_argument(
@@ -83,6 +104,7 @@ def main(argv: list[str]) -> None:
     validate_seed(args.seed, spec.seed_namespace)
     run = RunDirectory.for_run(args.runs, spec, args.seed)
     num_envs = args.num_envs
+    saved = None
 
     if args.resume:
         saved = yaml.safe_load(run.config.read_text())
@@ -94,9 +116,18 @@ def main(argv: list[str]) -> None:
     rng = seed_everything(args.seed, deterministic=args.deterministic)
     algorithm_class = ALGORITHMS.get(spec.algorithm.name)
     params = algorithm_class.Params.model_validate(spec.algorithm.params)
+    checkpoint_every = checkpoint_interval(
+        args.checkpoint_every, saved, algorithm_class
+    )
     if not args.resume:
         check_budget(algorithm_class, params, num_envs)
-        run.create(spec, args.seed, repo=Path.cwd(), num_envs=num_envs)
+        run.create(
+            spec,
+            args.seed,
+            repo=Path.cwd(),
+            num_envs=num_envs,
+            checkpoint_every=checkpoint_every,
+        )
 
     envs = build_vector_env(spec.env, num_envs=num_envs, seed=args.seed)
     protocol = build_protocol(
@@ -165,6 +196,6 @@ def main(argv: list[str]) -> None:
             [
                 Logging(sinks, episodes),
                 Evaluation(periodic_evaluation, args.eval_every, start),
-                Checkpoint(run.checkpoints, args.checkpoint_every, start),
+                Checkpoint(run.checkpoints, checkpoint_every, start),
             ],
         )

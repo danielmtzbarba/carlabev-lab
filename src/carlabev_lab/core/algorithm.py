@@ -32,6 +32,8 @@ class Algorithm(Protocol):
     Params: ClassVar[type[BaseModel]]
     action_spaces: ClassVar[tuple[str, ...]]
     """Final action spaces the learner supports: "discrete", "continuous"."""
+    checkpoint_every: ClassVar[int]
+    """Default environment steps between resumable checkpoints."""
     global_step: int
 
     def __init__(self, params: BaseModel, context: TrainContext) -> None: ...

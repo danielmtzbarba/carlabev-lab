@@ -82,6 +82,9 @@ class OffPolicy(ABC):
     """Base of the off-policy learners. See the module docstring."""
 
     Params = OffPolicyParams
+    checkpoint_every = 250_000
+    """A checkpoint carries the replay (about 6.7 GiB full at 500k frames of
+    7 x 128 x 128 masks, about 7 s to save): less often than PPO's."""
 
     def __init__(self, params: OffPolicyParams, context: TrainContext):
         self.params = params
