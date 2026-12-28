@@ -26,12 +26,16 @@ Metric set:
 Invalid episodes (``invalid_reason`` set by the evaluator) are left out of every
 metric and counted.
 
+One seed of a learner says nothing about the spread over seeds: it gets its
+estimates without a std or an interval (``interval`` is ``none``), and so does
+a probability of improvement that rests on one.
+
 A group that is one run of a rule-based policy has no seeds to resample: its
 estimate is the mean and its interval is over episodes (`metrics.single_run`).
 Every table says which in its ``uncertainty`` and ``interval`` columns.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from functools import reduce
 
 import numpy as np
@@ -401,8 +405,8 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
 
     ``aggregate`` is ``"iqm"`` (default) or ``"mean"``; the interval is the 95%
     percentile interval of the aggregate over ``reps`` stratified bootstrap
-    draws from a generator seeded with ``seed``. NaN anywhere gives NaN
-    statistics.
+    draws from a generator seeded with ``seed``. One seed gets no std and no
+    interval. NaN anywhere gives NaN statistics.
     """
     function = AGGREGATES[aggregate]
     how = {"uncertainty": OVER_SEEDS, "interval": "bootstrap"}
@@ -412,15 +416,19 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
         return none | how
     per_seed = matrix.mean(axis=1)
     point = low = high = float("nan")
+    several = len(per_seed) > 1
+    if not several:
+        how["interval"] = "none"
     if not np.isnan(matrix).any():
-        rng = np.random.default_rng(seed)
-        draws = np.concatenate([function(d) for d in _resample(matrix, reps, rng)])
         point = float(function(matrix))
-        low, high = _percentile_interval(draws)
+        if several:
+            rng = np.random.default_rng(seed)
+            draws = np.concatenate([function(d) for d in _resample(matrix, reps, rng)])
+            low, high = _percentile_interval(draws)
     return {
         "seeds": len(per_seed),
         "mean": per_seed.mean(),
-        "std": per_seed.std(ddof=1) if len(per_seed) > 1 else 0.0,
+        "std": per_seed.std(ddof=1) if several else float("nan"),
         "iqm": point,
         "ci_low": low,
         "ci_high": high,
@@ -709,14 +717,31 @@ def probability_of_improvement(
     scores are negated first, so the result always reads as "``a`` is better".
     """
     return improvement_from_runs(
-        per_run(episodes, task_key), a, b, metric, reps=reps, seed=seed
+        per_run(episodes, task_key),
+        a,
+        b,
+        metric,
+        single=single_run_episodes(episodes, task_key),
+        reps=reps,
+        seed=seed,
     )
 
 
 def improvement_from_runs(
-    runs: pd.DataFrame, a: str, b: str, metric: str, *, reps: int, seed: int
+    runs: pd.DataFrame,
+    a: str,
+    b: str,
+    metric: str,
+    *,
+    single: Collection[str] = (),
+    reps: int,
+    seed: int,
 ) -> tuple[float, float, float]:
-    """``probability_of_improvement`` on a precomputed ``per_run`` table."""
+    """``probability_of_improvement`` on a precomputed ``per_run`` table.
+
+    No interval if either group is one seed of a learner, or neither has seeds
+    to resample. ``single`` names the groups that are one rule-based run.
+    """
     sign = 1.0 if higher_is_better(metric) else -1.0
     pair = [runs[runs["group"] == group] for group in (a, b)]
     for group, group_runs in zip((a, b), pair, strict=True):
@@ -733,5 +758,9 @@ def improvement_from_runs(
     x, y = (sign * _matrix(group_runs, metric) for group_runs in pair)
     if np.isnan(x).any() or np.isnan(y).any():
         return float("nan"), float("nan"), float("nan")
+    lone = [len(x) < 2, len(y) < 2]
+    learner = [group not in single for group in (a, b)]
+    if all(lone) or (lone[0] and learner[0]) or (lone[1] and learner[1]):
+        return float(_improvement(x, y)), float("nan"), float("nan")
     low, high = _improvement_interval(x, y, reps=reps, seed=seed)
     return float(_improvement(x, y)), low, high

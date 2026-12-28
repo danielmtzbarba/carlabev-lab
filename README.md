@@ -54,6 +54,7 @@ uv run --locked drl report tables --runs runs --name eval
 - `drl eval policy STUDY EXPERIMENT --policy autopilot` evaluates a policy that has no checkpoint (see [Rule-based baseline](#rule-based-baseline)).
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
 - `drl report aggregate` writes, per group (`study/experiment`) and metric, the mean ± std across seeds and the interquartile mean (IQM) with a 95% stratified bootstrap interval to `results/summary.csv`. `--task-key` sets the strata (default `suite,family,profile,variant`), `--metrics` selects metrics, `--reps` and `--seed` set the bootstrap. `--compare A B` adds the probability that A is better than B on every selected metric (`results/summary_compare.csv`); for metrics where lower is better it is computed on negated scores, so it always reads "A is better". Both groups must have results on the same strata.
+- A learner with one seed gets its estimates without a std or an interval (`interval` is `none`), as does `--compare` against it: one seed says nothing about the spread over seeds.
 - `drl report tables` writes one row per family and trigger mode with an unweighted family mean (`results/tables/families.csv`) and, for families evaluated in both trigger modes, reactive minus non-reactive differences paired by training seed with a 95% interval (`results/tables/variants.csv`). A group that cannot be paired is skipped with a warning.
 - `--external GROUP=PATH` (both report commands, repeatable, globs allowed) adds episode records produced outside the lab, for example by a CARLA harness. Each JSONL line holds the run identity, a `source`, one episode's `episode_info` as the simulator defines it, and optional flat `extra` columns; see `src/carlabev_lab/evaluation/external.py`. Metrics are validated against the simulator's contracts and scored exactly like the lab's own episodes.
 - Episodes whose route has no length are kept in the episode file with `invalid_reason` set, left out of every metric, and counted (`invalid_episodes`). `drl scene verify` and `freeze` reject such scenes.
@@ -77,7 +78,7 @@ uv run --locked drl eval policy navigation exp_1 --policy autopilot --suite high
   - rates (success, collision, ...) get Wilson intervals, which are not empty when every episode has the same outcome;
   - reactive minus non-reactive differences of rates get Newcombe intervals, unpaired;
   - Driving Score, route completion and collisions per km get a bootstrap of episodes within profile and variant, and no interval when nothing varies;
-  - `--compare` has no such treatment: against a single rule-based run its interval reflects only the other group's seeds.
+  - `--compare` has no such treatment: against a single rule-based run its interval reflects only the other group's seeds, and it has none if that group has fewer than two.
 - `--suite`, `--library`, `--episodes`, `--num-envs`, `--vector`, `--format` and `--quiet` work as for `drl eval`.
 
 ## Demonstrations
