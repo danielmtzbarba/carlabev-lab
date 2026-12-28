@@ -70,6 +70,11 @@ uv run --locked drl eval policy navigation exp_1 --policy autopilot --suite high
 - The experiment supplies the scenes, observations and action space; no model is loaded.
 - The autopilot runs in each of the simulator's action profiles and, converted exactly, on `Continuous2D`. Other action wrappers, such as `DiscreteSubset`, are refused because the simulator does not know those action spaces.
 - Results go to `runs/<study>/<experiment>-autopilot/seed_<seed>/episodes/<name>.parquet` in the format of `drl eval`. The seed is the first of the study's namespace and only names the run. Evaluating again with another `--name` adds a file to the same run.
+- A rule-based run has no training seeds, so `drl report aggregate` and `drl report tables` give it the mean with a 95% interval over episodes, and their `uncertainty` column says `episodes` (`seeds` for everything else):
+  - rates (success, collision, ...) get Wilson intervals, which are not empty when every episode has the same outcome;
+  - reactive minus non-reactive differences of rates get Newcombe intervals, unpaired;
+  - Driving Score, route completion and collisions per km get a bootstrap of episodes within profile and variant, and no interval when nothing varies;
+  - `--compare` has no such treatment: against a single rule-based run its interval reflects only the other group's seeds.
 - `--suite`, `--library`, `--episodes`, `--num-envs`, `--vector`, `--format` and `--quiet` work as for `drl eval`.
 
 ## Metrics

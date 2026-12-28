@@ -15,6 +15,7 @@ from carlabev_lab.evaluation.storage import episodes_frame, read_episodes
 from carlabev_lab.metrics.aggregate import (
     FAMILY_MEAN,
     METRICS,
+    OVER_EPISODES,
     TASK_KEY,
     family_table,
     higher_is_better,
@@ -22,12 +23,17 @@ from carlabev_lab.metrics.aggregate import (
     invalid_counts,
     invalid_mask,
     per_run,
+    single_run_episodes,
     summarise_runs,
     variant_differences,
 )
 from carlabev_lab.metrics.comfort import NUPLAN_COMFORT_V1
 from carlabev_lab.metrics.driving_score import DEFAULT_PENALTIES
 
+EPISODE_INTERVALS = (
+    "  [dim]one rule-based run, intervals over episodes: rates by Wilson, "
+    "differences of rates by Newcombe, the rest by bootstrap[/dim]"
+)
 TABLE_METRICS = (
     "success",
     "route_completed",
@@ -162,6 +168,7 @@ def aggregate(argv: list[str]) -> None:
 
     runs = per_run(episodes, task_key)  # once; every metric reuses it
     invalid = invalid_counts(episodes)
+    single = single_run_episodes(episodes, task_key)
     parts = []
     with style.progress(console) as bar:
         task = bar.add_task("bootstrap", total=len(metric_names), stats="")
@@ -171,6 +178,7 @@ def aggregate(argv: list[str]) -> None:
                 summarise_runs(
                     runs,
                     invalid=invalid,
+                    single=single,
                     metric_names=[metric],
                     reps=args.reps,
                     seed=args.seed,
@@ -184,30 +192,35 @@ def aggregate(argv: list[str]) -> None:
 
     for group, rows in table.groupby("group", sort=True):
         first = rows.iloc[0]
+        by_episode = first["uncertainty"] == OVER_EPISODES
+        runs_text = "1 run" if by_episode else f"{first['seeds']} seeds"
         style.section(
             console,
             group,
-            f"{first['seeds']} seeds · {first['tasks']} strata · "
+            f"{runs_text} · {first['tasks']} strata · "
             f"{first['invalid_episodes']} invalid",
         )
-        out = style.detail_table(
-            ("Metric", "left"),
-            ("", "center"),
-            ("Mean ± std", "right"),
-            ("IQM [95% CI]", "right"),
-        )
+        if by_episode:
+            columns = [("Mean [95% CI]", "right")]
+        else:
+            columns = [("Mean ± std", "right"), ("IQM [95% CI]", "right")]
+        out = style.detail_table(("Metric", "left"), ("", "center"), *columns)
         for _, row in rows.iterrows():
             metric = row["metric"]
             name = style.label(metric)
             if metric == "success":
                 name = f"[bold]{name}[/bold]"
-            out.add_row(
-                name,
-                style.arrow(metric),
-                style.mean_std(metric, row),
-                style.interval(metric, row["iqm"], row["ci_low"], row["ci_high"]),
-            )
+            if by_episode:
+                cells = [style.mean_interval(metric, row)]
+            else:
+                cells = [
+                    style.mean_std(metric, row),
+                    style.interval(metric, row["iqm"], row["ci_low"], row["ci_high"]),
+                ]
+            out.add_row(name, style.arrow(metric), *cells)
         console.print(out)
+        if by_episode:
+            console.print(EPISODE_INTERVALS)
 
     written = [args.out]
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -269,15 +282,13 @@ def _split(task: str, by: tuple[str, ...]) -> list[str]:
 
 
 def _difference(metric: str, row) -> str:
-    text = style.interval(
-        metric,
-        row["mean"],
-        row["ci_low"],
-        row["ci_high"],
-        signed=True,
-        bare=True,
-        stacked=True,
-    )
+    options = {"signed": True, "bare": True, "stacked": True}
+    if row["uncertainty"] == OVER_EPISODES:
+        text = style.mean_interval(metric, row, **options)
+    else:
+        text = style.interval(
+            metric, row["mean"], row["ci_low"], row["ci_high"], **options
+        )
     if any(math.isnan(x) for x in (row["ci_low"], row["ci_high"])):
         return text
     if row["ci_low"] > 0 or row["ci_high"] < 0:
@@ -363,7 +374,10 @@ def tables(argv: list[str]) -> None:
 
     for group in sorted(families["group"].unique()):
         rows = families[families["group"] == group]
-        style.section(console, group, f"per {' × '.join(by)} · mean ± std over seeds")
+        by_episode = rows.iloc[0]["uncertainty"] == OVER_EPISODES
+        shows = "mean [95% CI] over episodes" if by_episode else "mean ± std over seeds"
+        cell = style.mean_interval if by_episode else style.mean_std
+        style.section(console, group, f"per {' × '.join(by)} · {shows}")
         out = style.detail_table(
             *[(column.capitalize(), "left") for column in by],
             *[(style.column(m, stacked=True), "right") for m in metric_names],
@@ -378,21 +392,23 @@ def tables(argv: list[str]) -> None:
         for task_name in tasks:
             cells = rows[rows["task"] == task_name].set_index("metric")
             values = [
-                style.mean_std(m, cells.loc[m], bare=True, stacked=True)
-                for m in metric_names
+                cell(m, cells.loc[m], bare=True, stacked=True) for m in metric_names
             ]
             if task_name == FAMILY_MEAN:
                 out.add_section()
             out.add_row(*_split(task_name, by), *values)
         console.print(out)
+        if by_episode:
+            console.print(EPISODE_INTERVALS)
 
         if differences is None:
             continue
         rows = differences[differences["group"] == group]
         if rows.empty:
             continue
+        pairing = "over episodes, unpaired" if by_episode else "paired by seed"
         style.section(
-            console, group, f"{args.a} − {args.b} · paired by seed · mean [95% CI]"
+            console, group, f"{args.a} − {args.b} · {pairing} · mean [95% CI]"
         )
         families_seen = list(dict.fromkeys(rows["family"]))
         out = style.detail_table(
