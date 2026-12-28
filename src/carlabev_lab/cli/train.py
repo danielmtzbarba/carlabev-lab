@@ -99,6 +99,44 @@ def checkpoint_interval(
     return requested if requested is not None else algorithm_class.checkpoint_every
 
 
+KEPT_ON_RESUME = ("deterministic", "eval_every", "eval_episodes", "final_eval_episodes")
+
+
+def run_options(
+    args: argparse.Namespace, spec: RunSpec, algorithm_class, saved: dict | None
+) -> dict:
+    """The options a run is created with and keeps when resumed. Only the number
+    of evaluation envs may change then, as it changes no result."""
+    if saved is not None and "eval_every" in saved:
+        for name in KEPT_ON_RESUME:
+            given = getattr(args, name)
+            if given is not None and given != saved[name]:
+                flag = f"--{name.replace('_', '-')}"
+                raise SystemExit(
+                    f"This run was created with {name}={saved[name]}; resuming "
+                    f"with {flag} would change it: resume it without that option"
+                )
+        options = {name: saved[name] for name in (*KEPT_ON_RESUME, "eval_envs")}
+        if args.eval_envs is not None:
+            options["eval_envs"] = args.eval_envs
+        return options
+    if saved is not None:
+        print(
+            "warning: this run does not record its evaluation options or "
+            "--deterministic: give the ones it was started with"
+        )
+    periodic = default_eval_count(spec, args.eval_episodes)
+    final = args.final_eval_episodes
+    every = args.eval_every
+    return {
+        "deterministic": bool(args.deterministic),
+        "eval_every": algorithm_class.eval_every if every is None else every,
+        "eval_episodes": periodic,
+        "final_eval_episodes": periodic if final is None else final,
+        "eval_envs": 4 if args.eval_envs is None else args.eval_envs,
+    }
+
+
 def training_dataset(
     args: argparse.Namespace, spec: RunSpec, algorithm_class, saved: dict | None
 ):
@@ -169,10 +207,19 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("study")
     parser.add_argument("experiment")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--num-envs", type=int, default=14)
-    parser.add_argument("--eval-envs", type=int, default=4)
+    parser.add_argument(
+        "--num-envs", type=int, help="default: 14; a resumed run keeps its own"
+    )
+    parser.add_argument(
+        "--eval-envs", type=int, help="default: 4, or the resumed run's"
+    )
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--deterministic", action="store_true")
+    parser.add_argument(
+        "--deterministic",
+        action="store_true",
+        default=None,
+        help="deterministic torch operations; a resumed run keeps its setting",
+    )
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument(
@@ -226,7 +273,7 @@ def main(argv: list[str]) -> None:
     # Checked before anything is created: the study fixes the seed range.
     validate_seed(args.seed, spec.seed_namespace)
     run = RunDirectory.for_run(args.runs, spec, args.seed)
-    num_envs = args.num_envs
+    num_envs = 14 if args.num_envs is None else args.num_envs
     saved = None
 
     if args.resume:
@@ -234,6 +281,9 @@ def main(argv: list[str]) -> None:
             raise SystemExit(f"No run to resume at {run.root}")
         saved = yaml.safe_load(run.config.read_text())
         spec, num_envs = RunSpec.model_validate(saved["spec"]), saved["num_envs"]
+        if args.num_envs is not None and args.num_envs != num_envs:
+            # Not refused: the Slurm script passes the CPUs of each submission.
+            print(f"resuming with the run's {num_envs} envs, not {args.num_envs}")
         recorded = (saved.get("hparams") or {}).get("sha256")
         if frozen is not None and frozen["sha256"] != recorded:
             raise SystemExit(
@@ -254,6 +304,7 @@ def main(argv: list[str]) -> None:
     checkpoint_every = checkpoint_interval(
         args.checkpoint_every, saved, algorithm_class
     )
+    options = run_options(args, spec, algorithm_class, saved)
     if args.resume and run.finished:
         # Resubmitting a job array must not evaluate a finished run again: that
         # would replace its result, on the eval split for claim runs.
@@ -271,6 +322,7 @@ def main(argv: list[str]) -> None:
             repo=Path.cwd(),
             num_envs=num_envs,
             checkpoint_every=checkpoint_every,
+            **options,
             **({"hparams": frozen} if frozen is not None else {}),
             **(
                 {"dataset": learned_from, "torch_threads": torch.get_num_threads()}
@@ -279,7 +331,6 @@ def main(argv: list[str]) -> None:
             ),
         )
 
-    periodic = default_eval_count(spec, args.eval_episodes)
     run_training(
         spec,
         args.seed,
@@ -287,20 +338,12 @@ def main(argv: list[str]) -> None:
         algorithm_class=algorithm_class,
         params=params,
         device=device,
-        deterministic=args.deterministic,
+        deterministic=options["deterministic"],
         num_envs=num_envs,
-        eval_envs=args.eval_envs,
-        eval_every=(
-            args.eval_every
-            if args.eval_every is not None
-            else algorithm_class.eval_every
-        ),
-        periodic_episodes=periodic,
-        final_episodes=(
-            args.final_eval_episodes
-            if args.final_eval_episodes is not None
-            else periodic
-        ),
+        eval_envs=options["eval_envs"],
+        eval_every=options["eval_every"],
+        periodic_episodes=options["eval_episodes"],
+        final_episodes=options["final_eval_episodes"],
         checkpoint_every=checkpoint_every,
         resume=args.resume,
         dataset=data,

@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import torch
+import yaml
 
 from carlabev_lab.cli import train
 from carlabev_lab.tracking.run import RunDirectory
@@ -97,6 +98,80 @@ def test_a_half_written_last_line_does_not_stop_a_resume(tmp_path, table):
     path.write_text('{"step": 4}\nnot json\n{"step": 8}\n')
     with pytest.raises(json.JSONDecodeError):  # damage, not a kill
         table(path).truncate(8)
+
+
+CREATED = (
+    *("--deterministic", "--eval-every", "5000", "--eval-episodes", "52"),
+    *("--final-eval-episodes", "100", "--eval-envs", "2", "--num-envs", "7"),
+)
+RESTORED = (
+    "deterministic",
+    "eval_every",
+    "periodic_episodes",
+    "final_episodes",
+    "eval_envs",
+    "num_envs",
+    "checkpoint_every",
+)
+
+
+@pytest.mark.unit
+def test_a_resumed_run_keeps_the_options_it_was_created_with(calls):
+    drl_train(*CREATED)
+    drl_train("--resume")
+    drl_train("--resume", *CREATED)  # repeating them is fine
+    first, *resumed = [{key: k[key] for key in RESTORED} for _, k in calls]
+    assert first["deterministic"] is True
+    assert first["eval_every"] == 5000
+    assert (first["periodic_episodes"], first["final_episodes"]) == (52, 100)
+    assert resumed == [first, first]
+
+
+@pytest.mark.unit
+def test_options_left_at_their_defaults_are_kept_too(calls):
+    drl_train()
+    drl_train("--resume")
+    first, resumed = [{key: k[key] for key in RESTORED} for _, k in calls]
+    assert resumed == first
+    assert (first["deterministic"], first["eval_envs"]) == (False, 4)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "option",
+    [
+        ("--deterministic",),
+        ("--eval-every", "7"),
+        ("--eval-episodes", "9"),
+        ("--final-eval-episodes", "9"),
+    ],
+)
+def test_resuming_with_another_option_is_refused(calls, option):
+    drl_train()
+    with pytest.raises(SystemExit, match="would change it"):
+        drl_train("--resume", *option)
+    assert len(calls) == 1
+
+
+@pytest.mark.unit
+def test_the_number_of_envs_may_be_passed_again(calls, capsys):
+    drl_train("--num-envs", "7")
+    drl_train("--resume", "--num-envs", "14", "--eval-envs", "8")
+    assert (calls[1][1]["num_envs"], calls[1][1]["eval_envs"]) == (7, 8)
+    assert "the run's 7 envs" in capsys.readouterr().out
+
+
+@pytest.mark.unit
+def test_a_run_from_before_the_options_were_recorded_still_resumes(calls, capsys):
+    drl_train()
+    config = run_root() / "config.yaml"
+    saved = yaml.safe_load(config.read_text())
+    for name in train.KEPT_ON_RESUME:
+        del saved[name]
+    config.write_text(yaml.safe_dump(saved))
+    drl_train("--resume", "--eval-every", "7")
+    assert calls[1][1]["eval_every"] == 7
+    assert "does not record" in capsys.readouterr().out
 
 
 def _same(left, right) -> bool:
