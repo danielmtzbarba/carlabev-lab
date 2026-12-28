@@ -2,8 +2,8 @@
 
 Each trial samples parameters, then trains ``seeds_per_trial`` runs on the
 same tuning seeds as every other trial (paired comparison). The first seed
-reports its objective after each periodic evaluation, keyed by the learner's
-environment step, and may be pruned; trials that survive train the other
+reports its objective after each periodic evaluation, keyed by the evaluation's
+scheduled environment step, and may be pruned; trials that survive train the other
 seeds unpruned. The trial's value is the mean of the seeds' final objective.
 """
 
@@ -36,7 +36,7 @@ class TrialRun:
     seed: int
     report: Callable[[int, float], None] | None
     """Set for the first seed only: call it after each periodic evaluation
-    (not the final one) with the environment step and the objective. It raises
+    (not the final one) with its scheduled environment step and the objective. It raises
     `optuna.TrialPruned` when the trial should stop."""
 
 

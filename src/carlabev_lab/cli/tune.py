@@ -89,7 +89,12 @@ def trial_trainer(
 
         def on_evaluation(step: int, summary: dict, finished: bool) -> None:
             if trial.report is not None and not finished:
-                trial.report(step, summary.get(key, float("nan")))
+                # An evaluation runs at the end of the update cycle that crosses
+                # a multiple of eval_every. The cycle differs between trials
+                # (PPO's num_steps) and the pruner only compares equal steps,
+                # so report the multiple that was crossed.
+                scheduled = step - step % tuning.eval_every
+                trial.report(scheduled, summary.get(key, float("nan")))
 
         final = run_training(
             run_spec,

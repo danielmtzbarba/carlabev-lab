@@ -270,7 +270,7 @@ uv run --locked drl train off_policy_baselines dqn --seed 0 --hparams configs/hp
 **How trials run.**
 
 - Every trial trains the same tuning seeds (10000, 10001, …), so configurations are compared on identical seeds.
-- The first seed reports its objective after each periodic evaluation, keyed by environment step, and may be pruned once the warm-up is over. Trials that survive train the other seeds, and a trial's value is their mean.
+- The first seed reports its objective after each periodic evaluation, keyed by the scheduled step (a multiple of `eval_every`, so trials with different update cycles are compared), and may be pruned once the warm-up is over. Trials that survive train the other seeds, and a trial's value is their mean.
 - Trials train exactly as `drl train` does, each seed in `runs/tuning/<study>/<experiment>/trial_NNNN/seed_S`, whose `config.yaml` records the sampled values. A trial checkpoints only at its end: trials are not resumed.
 - The study is an Optuna journal file, `results/<simulator version>/tuning/<study>/<experiment>.journal`, which works on shared filesystems. It records the search it was created for, and reopening it with a different search is refused; only `trials` may grow.
 
