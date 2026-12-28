@@ -49,6 +49,15 @@ PARTIAL = ".partial-"
 LOCK = ".lock"
 
 
+def partition(positions: Iterable[int], shard_episodes: int) -> list[list[int]]:
+    """The episode positions of each shard."""
+    ordered = sorted(positions)
+    return [
+        ordered[start : start + shard_episodes]
+        for start in range(0, len(ordered), shard_episodes)
+    ]
+
+
 def _write_json(path: Path, document: dict) -> None:
     partial = path.with_name(f"{path.name}.tmp")
     partial.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
@@ -90,11 +99,7 @@ class Dataset:
                 }
             )
         )
-        ordered = sorted(self.settings["positions"])
-        self.shards = [
-            ordered[start : start + shard_episodes]
-            for start in range(0, len(ordered), shard_episodes)
-        ]
+        self.shards = partition(self.settings["positions"], shard_episodes)
         manifest = root / MANIFEST
         if not manifest.is_file() and root.exists():
             if any(path.name != LOCK for path in root.iterdir()):
