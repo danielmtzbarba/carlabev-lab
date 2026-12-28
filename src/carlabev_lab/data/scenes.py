@@ -418,6 +418,8 @@ def verify_library(
                     )
 
                 actors = json.loads(row["actors_json"])
+                if manifest.env.signals_enabled and not actors.get("signals"):
+                    errors.append(f"Missing traffic lights for {key} (split {split!r})")
                 problem = ego_route_problem(actors)
                 if problem:
                     errors.append(f"Invalid scene {key} (split {split!r}): {problem}")

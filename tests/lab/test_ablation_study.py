@@ -71,7 +71,8 @@ def test_study_is_the_full_cross_once(specs):
 
 
 @pytest.mark.unit
-def test_every_experiment_has_the_fixed_settings(specs):
+def test_every_experiment_has_the_fixed_settings(specs, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     for name, spec in specs.items():
         params = PPO.Params.model_validate(spec.algorithm.params)
         assert spec.seed_namespace == "tuning", name

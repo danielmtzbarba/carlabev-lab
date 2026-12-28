@@ -4,6 +4,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 outputs/
+/libs/*.db
+/libs/*.manifest.json
 # C extensions
 *.so
 videos/

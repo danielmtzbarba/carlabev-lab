@@ -64,7 +64,9 @@ def _builder_env_config(
     )
 
 
-def build_navigation_options(planned: PlannedScene) -> dict[str, Any]:
+def build_navigation_options(
+    planned: PlannedScene, *, signals_enabled: bool | None = None
+) -> dict[str, Any]:
     """Build exact simulator reset options for a planned navigation scene."""
     profile = planned.profile
     request = RandomNavigationReset(
@@ -81,6 +83,7 @@ def build_navigation_options(planned: PlannedScene) -> dict[str, Any]:
         traffic_role_profile=profile.traffic_role_profile,
         guaranteed_candidate_role=profile.guaranteed_candidate_role,
         ego_route_graph=profile.ego_route_graph,
+        signals_enabled=signals_enabled,
         scene_seed=planned.scene_seed,
         route_seed=planned.route_seed,
         traffic_seed=planned.traffic_seed,
@@ -107,8 +110,14 @@ def build_suite_shard(
     env = CarlaBEV(cfg)
     try:
         for item in planned:
-            options = build_navigation_options(item)
+            options = build_navigation_options(
+                item, signals_enabled=suite.env.signals_enabled
+            )
             _, info = env.reset(options=options)
+            if suite.env.signals_enabled and not env.scene_spec.signals:
+                raise RuntimeError(
+                    f"No traffic lights generated for {item.split}/{item.profile.id}#{item.episode_index}"
+                )
             cache = info.get("scene_cache", {})
             descriptor = info.get("scene_descriptor", {})
             scene_key = str(cache.get("scene_key") or descriptor.get("scene_key") or "")
@@ -177,6 +186,10 @@ def verify_strict_replay(
             for entry in subset:
                 _, info = env.reset(options=dict(entry.options))
                 cache = info.get("scene_cache", {})
+                if manifest.env.signals_enabled and not env.scene_spec.signals:
+                    raise RuntimeError(
+                        f"Missing traffic lights on replay for {split}#{entry.index}"
+                    )
                 if not cache.get("hit", False):
                     raise RuntimeError(
                         f"Strict replay missed cache for {split}#{entry.index} ({entry.scene_key})"
