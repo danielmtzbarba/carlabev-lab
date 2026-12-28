@@ -11,6 +11,8 @@ from pathlib import Path
 
 import torch
 
+from carlabev_lab.tracking.fingerprint import simulator_fingerprint
+
 PACKAGES = (
     "carlabev",
     "carlabev-lab",
@@ -70,6 +72,8 @@ def collect_provenance(repo: Path, *, files: dict[str, Path] | None = None) -> d
         },
         "packages": {name: _version(name) for name in PACKAGES},
         "carlabev_commit": _source_commit("carlabev"),
+        # An editable install has no commit, and its code changes under one version.
+        "carlabev_source_sha256": simulator_fingerprint(),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "cpu_count": os.cpu_count(),

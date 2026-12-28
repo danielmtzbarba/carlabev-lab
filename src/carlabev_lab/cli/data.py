@@ -21,7 +21,7 @@ from carlabev_lab.data.recorder import Dataset, Recorder
 from carlabev_lab.data.scenes import file_sha256
 from carlabev_lab.envs.actions import autopilot_conversion, final_action_space
 from carlabev_lab.envs.factory import build_vector_env, env_config, replay_frame_stack
-from carlabev_lab.envs.fingerprint import simulator_fingerprint
+from carlabev_lab.tracking.fingerprint import simulator_fingerprint
 from carlabev_lab.envs.protocols import build_protocol
 from carlabev_lab.evaluation.episodes import Episode, episode_list
 from carlabev_lab.evaluation.evaluator import evaluate

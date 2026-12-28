@@ -37,6 +37,18 @@ def test_seed_namespaces_are_disjoint():
         validate_seed(29, "tuning")
 
 
+@pytest.mark.unit
+def test_provenance_identifies_the_simulator_s_source_without_a_commit(monkeypatch):
+    from carlabev_lab.tracking import provenance
+    from carlabev_lab.tracking.fingerprint import simulator_fingerprint
+
+    monkeypatch.setattr(provenance, "_source_commit", lambda package: None)
+    made = provenance.collect_provenance(ROOT)
+    assert made["carlabev_commit"] is None
+    assert made["carlabev_source_sha256"] == simulator_fingerprint()
+    assert len(made["carlabev_source_sha256"]) == 64
+
+
 @pytest.mark.integration
 def test_run_directory_records_provenance_and_is_never_reused(tmp_path):
     spec = load_studies(ROOT / "configs" / "studies")["high_risk"]["exp_1"]

@@ -198,6 +198,8 @@ For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combi
 | `training`, `evaluation`, `metrics` | Runner and callbacks, fixed-list evaluation, aggregation |
 | `tracking`, `cli` | Run folders, seeds, logs; commands |
 
+`provenance.json` identifies the simulator by version, by commit (when installed from git) and by a hash of its source, which also identifies an editable install.
+
 A run folder `runs/<study>/<experiment>/seed_<seed>/` holds `config.yaml`, `provenance.json`, `metrics.jsonl`, `tensorboard/`, `checkpoints/` and `episodes/` (`train.jsonl` for streaming training episodes and `eval*.parquet` for evaluated episodes, one row per episode). Evaluated-episode files have the required columns listed in `EPISODE_COLUMNS` (`src/carlabev_lab/evaluation/storage.py`) plus prefixed groups: `infraction/` (counts by type), `comfort/`, `ttc/`, `hazard/`, `seeds/` and, for external records, `extra/`. CSV works as well as Parquet.
 
 ## Validation suite

@@ -17,7 +17,7 @@ from carlabev_lab.config.spec import ProtocolRef
 from carlabev_lab.core.frames import FrameCodec, stack_rows
 from carlabev_lab.envs.actions import to_continuous2d
 from carlabev_lab.envs.factory import build_vector_env
-from carlabev_lab.envs.fingerprint import simulator_fingerprint
+from carlabev_lab.tracking.fingerprint import simulator_fingerprint
 from carlabev_lab.evaluation.episodes import episode_list
 from carlabev_lab.evaluation.evaluator import evaluate
 from carlabev_lab.policies.autopilot import AutopilotPolicy
@@ -331,7 +331,7 @@ def test_the_lab_s_commit_is_recorded_from_any_working_directory(record, tmp_pat
 def test_the_simulator_fingerprint_follows_the_source(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from carlabev_lab.envs import fingerprint
+    from carlabev_lab.tracking import fingerprint
 
     source = tmp_path / "scene.py"
     source.write_text("goal = 1\n")

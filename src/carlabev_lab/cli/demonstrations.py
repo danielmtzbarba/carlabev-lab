@@ -15,7 +15,7 @@ from carlabev_lab.data.recorder import MANIFEST
 from carlabev_lab.data.scenes import file_sha256
 from carlabev_lab.envs.actions import final_action_space
 from carlabev_lab.envs.factory import env_config
-from carlabev_lab.envs.fingerprint import simulator_fingerprint
+from carlabev_lab.tracking.fingerprint import simulator_fingerprint
 from carlabev_lab.evaluation.storage import read_episodes
 from carlabev_lab.metrics.demonstrations import select_episodes
 
