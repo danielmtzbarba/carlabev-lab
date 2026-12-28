@@ -160,7 +160,7 @@ The lab reports what the simulator reports: every value comes from the simulator
 | `route_completion` | The simulator's route completion. |
 | `driving_score` | Route completion times infraction penalties (below). |
 | `comfortable` | Every nuPlan comfort threshold holds on the simulator's per-episode extrema (`metrics/comfort.py`, table `nuplan_comfort_v1`). |
-| `collisions_per_km` and by type | Collisions over distance driven, summed over a run's episodes; undefined for a run that drove no distance. |
+| `collisions_per_km` and by type | Per suite, family, profile and variant of a run: collisions over distance driven (both summed over its episodes); then the mean over those, so profiles weigh the same whatever their route lengths. The same in `drl report aggregate`, `drl report tables` and the training and tuning summary. Undefined if one of them drove no distance. |
 
 Driving Score: `DS = RC × Π coefficient^count`, where route completion `RC = max(0, (route_progress_m − distance_offroad_m) / route_length_m)`, so only a run that completes its route without leaving the road has `RC = 1`. Coefficient tables are versioned and every summary records the one used:
 

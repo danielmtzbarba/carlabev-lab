@@ -16,9 +16,12 @@ Metric set:
   ``off_road``, ``out_of_bounds``.
 - ``route_completion`` (the simulator's value) and ``driving_score``.
 - ``comfortable``: every nuPlan comfort check passes.
-- Collisions per km, total and by type: collisions over distance driven, summed
-  over a run's episodes (a ratio of sums, so short episodes do not dominate).
-  Undefined (NaN) for a run that drove no distance.
+- Collisions per km, total and by type: within each cell (suite, family, profile,
+  variant) of a run, collisions over distance driven (a ratio of sums, so short
+  episodes do not dominate), then the mean over cells, so that a profile with
+  long routes does not outweigh the others. Coarser rows average their cells.
+  Undefined (NaN) if a cell drove no distance. The same in every report and in
+  the training and tuning summary.
 
 Invalid episodes (``invalid_reason`` set by the evaluator) are left out of every
 metric and counted.
@@ -67,6 +70,7 @@ PER_KM = {
     **{f"{name}_per_km": (name,) for name in COLLISIONS},
 }
 METRICS = (*RATES, *PER_KM)
+TASK_KEY = ("suite", "family", "profile", "variant")
 REQUIRED_COLUMNS = (
     "termination",
     "route_length_m",
@@ -136,8 +140,8 @@ class RunningSummary:
         self.invalid = 0
         self.valid = 0
         self.sums = dict.fromkeys(self.RATE_KEYS, 0.0)
-        self.km = 0.0
-        self.collisions = 0
+        # (collisions, km) per cell
+        self.driven: dict[tuple[str, ...], tuple[int, float]] = {}
 
     def add(self, record: EpisodeRecord) -> None:
         if record.invalid_reason:
@@ -160,8 +164,12 @@ class RunningSummary:
         }
         for key, number in values.items():
             self.sums[key] += float(number)
-        self.km += record.distance_driven_m / 1000.0
-        self.collisions += sum(record.infractions.get(c, 0) for c in COLLISIONS)
+        cell = tuple(str(getattr(record, column) or "") for column in TASK_KEY)
+        collisions, km = self.driven.get(cell, (0, 0.0))
+        self.driven[cell] = (
+            collisions + sum(record.infractions.get(c, 0) for c in COLLISIONS),
+            km + record.distance_driven_m / 1000.0,
+        )
 
     def stats(self) -> dict[str, float]:
         if not self.valid + self.invalid:
@@ -170,9 +178,8 @@ class RunningSummary:
         stats = {"eval/invalid": float(self.invalid)}
         for key in self.RATE_KEYS:
             stats[f"eval/{key}"] = self.sums[key] / self.valid if self.valid else nan
-        stats["eval/collisions_per_km"] = (
-            self.collisions / self.km if self.km > 0 else nan
-        )
+        rates = [n / km if km > 0 else nan for n, km in self.driven.values()]
+        stats["eval/collisions_per_km"] = sum(rates) / len(rates) if rates else nan
         return stats
 
 
@@ -260,7 +267,6 @@ def episode_scores(
     return scored
 
 
-TASK_KEY = ("suite", "family", "profile", "variant")
 LOWER_IS_BETTER = frozenset(
     {"collision", "timeout", "off_road", "out_of_bounds", *PER_KM}
 )
@@ -291,15 +297,26 @@ def _scored_tasks(episodes: pd.DataFrame, task_key: Sequence[str]) -> pd.DataFra
     return scored
 
 
+def _cells(scored: pd.DataFrame) -> pd.Series:
+    """Each episode's cell within its task, however coarse the table's tasks are."""
+    keys = [scored[c].fillna("").astype(str) for c in TASK_KEY if c in scored]
+    return reduce(lambda left, right: left + "/" + right, keys, scored["task"])
+
+
 def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.DataFrame:
     """Metric values per group, seed and task; a task joins the ``task_key`` columns."""
     scored = _scored_tasks(episodes, task_key)
     grouped = scored.groupby(["group", "seed", "task"])
     runs = grouped[list(RATES)].mean()
-    km = grouped["distance_driven_m"].sum() / 1000.0
+    scored["cell"] = _cells(scored)
+    cells = scored.groupby(["group", "seed", "task", "cell"])
+    km = cells["distance_driven_m"].sum() / 1000.0
+    levels = ["group", "seed", "task"]
+    undefined = (km <= 0).groupby(level=levels).any()
     for name, columns in PER_KM.items():
-        collisions = grouped[[f"infraction/{c}" for c in columns]].sum().sum(axis=1)
-        runs[name] = (collisions / km).where(km > 0)
+        collisions = cells[[f"infraction/{c}" for c in columns]].sum().sum(axis=1)
+        ratio = (collisions / km).groupby(level=levels).mean()
+        runs[name] = ratio.where(~undefined)
     return runs.reset_index()
 
 
@@ -320,10 +337,7 @@ def single_run_episodes(
             continue
         scored = _scored_tasks(rows, task_key)
         # Resampled within these, however coarse the table's tasks are.
-        keys = [scored[c].fillna("").astype(str) for c in TASK_KEY if c in scored]
-        scored["stratum"] = reduce(
-            lambda left, right: left + "/" + right, keys, scored["task"]
-        )
+        scored["stratum"] = _cells(scored)
         found[group] = scored
     return found
 
@@ -353,7 +367,10 @@ def _over_episodes(
             for name in sorted(set(stratum_of[in_task]))
             for chosen in [in_task & (stratum_of == name)]
         ]
-        tasks.append(Task(weight, strata))
+        if metric in PER_KM:  # a mean of the cells' ratios, as in `per_run`
+            tasks += [Task(weight / len(strata), [stratum]) for stratum in strata]
+        else:
+            tasks.append(Task(weight, strata))
     if metric in BINARY:
         estimate = rate_interval(tasks)
     else:
