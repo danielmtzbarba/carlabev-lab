@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from carlabev_lab.config.scenes import balanced_positions
 from carlabev_lab.config.spec import ProtocolRef
 from carlabev_lab.envs.protocols import build_protocol
 from carlabev_lab.tracking.seeding import validate_seed
@@ -34,6 +35,8 @@ class Episode:
 def episode_list(
     protocols: list[ProtocolRef], *, count: int | None, seed: int = EVALUATION_SEED
 ) -> list[Episode]:
+    """``count`` episodes per protocol. From a library split played in order
+    they are spread evenly over its profiles (`balanced_positions`)."""
     validate_seed(seed, "evaluation")
     episodes = []
     for position, ref in enumerate(protocols):
@@ -43,8 +46,16 @@ def episode_list(
         total = len(entries) if count is None and entries is not None else count
         if total is None:
             raise ValueError(f"count is required for non-library protocol {ref.name!r}")
-        for index in range(total):
+        if entries is not None and protocol.params.order == "sequential":
+            positions = set(balanced_positions(entries, total))
+        else:
+            positions = set(range(total))
+        for index in range(max(positions, default=-1) + 1):
+            # Unselected positions are still drawn: an episode's seed and options
+            # follow from its position, as in the full evaluation.
             seeds, options = protocol.reset_args([True])
+            if index not in positions:
+                continue
             slot_opts = options["per_slot"][0]
             split = str(
                 ref.params.get("split") or slot_opts.get("scene_split") or "evaluation"

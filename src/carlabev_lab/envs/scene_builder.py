@@ -22,6 +22,7 @@ from carlabev_lab.config.scenes import (
     SplitName,
     SuiteEnvSpec,
     SuiteSpec,
+    balanced_positions,
     default_manifest_path,
     manifest_counts,
     save_manifest,
@@ -170,7 +171,9 @@ def verify_strict_replay(
     env = CarlaBEV(cfg)
     try:
         for split, entries in manifest.splits.items():
-            subset = entries if sample_size <= 0 else entries[:sample_size]
+            subset = entries
+            if 0 < sample_size < len(entries):
+                subset = [entries[i] for i in balanced_positions(entries, sample_size)]
             for entry in subset:
                 _, info = env.reset(options=dict(entry.options))
                 cache = info.get("scene_cache", {})

@@ -55,7 +55,7 @@ base:
     seeds_per_trial: 2      # placeholder until throughput is measured
     budget: 999936          # about 1M: 279 rollouts of 14 x 256 (exact for every learner)
     eval_every: 124992      # 8 evaluations; the first that can prune is after the warm-up
-    eval_episodes: 50
+    eval_episodes: 52       # 13 from each of the tuning split's 4 profiles
     pruner: {kind: median, warmup_fraction: 0.2, startup_trials: 10}
     sampler: {kind: tpe, seed: 0}
 experiments:
