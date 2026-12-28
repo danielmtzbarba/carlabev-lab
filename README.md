@@ -77,6 +77,29 @@ uv run --locked drl eval policy navigation exp_1 --policy autopilot --suite high
   - `--compare` has no such treatment: against a single rule-based run its interval reflects only the other group's seeds.
 - `--suite`, `--library`, `--episodes`, `--num-envs`, `--vector`, `--format` and `--quiet` work as for `drl eval`.
 
+## Demonstrations
+
+```bash
+uv run --locked drl data record off_policy_baselines dqn --out datasets/demo --episodes 200
+```
+
+`drl data record` lets the autopilot drive an experiment's training scenes and stores what it saw and did. Only the library's `train` split is played; the tuning and eval splits are never reset.
+
+- Without `--episodes`, every scene of the given library's train split is played once. Fewer are spread evenly over its profiles. The experiment's `vary` and `profiles` apply; without `vary`, more episodes than scenes are refused, as they would be exact copies.
+- The autopilot's failed episodes are kept, with their outcome.
+- Rerunning the same command resumes, also after a kill: only missing shards are played. A second process on the same folder is refused. The files depend neither on `--num-envs` nor on `--vector`.
+- A folder never mixes two recordings: another library, configuration, episode count, lab commit or simulator source is refused. The simulator's source is hashed, so an edited editable install is noticed. Change any of them and record into a new folder.
+- `preliminary: true` in the manifest marks a dataset from a library that is not frozen or a simulator whose commit is unknown.
+
+| File | Contents |
+| --- | --- |
+| `manifest.json` | `settings` that define the dataset, and `progress` |
+| `provenance.json` | Versions and machine of the first recording process |
+| `shards/NNNNN/steps.npz` | Per decision: newest frame (encoded as in the replay), `episode`, `step`, `executed_action`, `expert_action`, `beta`, `expert_action_continuous`, `expert_constraint` |
+| `shards/NNNNN/episodes.parquet` | One row per episode, in the format of `drl eval` |
+
+`vehicle_weighted` observations are refused, as they are not binary. Observations are rebuilt exactly with `core.frames.FrameCodec` and `stack_rows`.
+
 ## Metrics
 
 The lab reports what the simulator reports: every value comes from the simulator's episode metrics (`episode_info["metrics"]`, schema 1), and the lab only combines them.

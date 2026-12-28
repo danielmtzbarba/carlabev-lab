@@ -8,6 +8,7 @@ outputs/
 *.so
 videos/
 runs/
+/datasets/
 bkup/
 logs/
 results/

@@ -62,7 +62,11 @@ COMMANDS: dict[str, Command] = {
     "scene freeze": Command(
         "Version and lock a scene library", 3, "carlabev_lab.cli.scene:freeze"
     ),
-    "data record": Command("Record rollouts and reference actions", 3),
+    "data record": Command(
+        "Record rollouts and reference actions",
+        3,
+        "carlabev_lab.cli.data:record",
+    ),
     "data stats": Command("Summarise a recorded dataset", 3),
     "tune run": Command(
         "Search hyperparameters on tuning seeds and scenes",
