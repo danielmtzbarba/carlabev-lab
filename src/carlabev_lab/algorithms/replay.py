@@ -27,12 +27,11 @@ The buffer draws from the generator it is given and does not save it: the
 learner that owns the generator saves its state.
 """
 
-from typing import Literal
-
 import numpy as np
 import torch
 
-Encoding = Literal["bits", "uint8"]
+from carlabev_lab.core.frames import FrameCodec, stack_rows
+
 STATE_VERSION = 1
 _ARRAYS = (
     "frames",
@@ -43,23 +42,6 @@ _ARRAYS = (
     "boundary",
     "episode_start",
 )
-
-
-def observation_encoding(space) -> Encoding:
-    """How frames of an observation space are stored losslessly."""
-    dtype = np.dtype(space.dtype)
-    if dtype == np.uint8:
-        return "uint8"
-    if (
-        np.issubdtype(dtype, np.floating)
-        and space.low.min() >= 0
-        and space.high.max() <= 1
-    ):
-        return "bits"
-    raise ValueError(
-        f"Replay stores binary or uint8 observations losslessly; got {dtype} "
-        f"in [{space.low.min()}, {space.high.max()}]"
-    )
 
 
 def _numpy(value) -> np.ndarray:
@@ -84,13 +66,7 @@ class ReplayBuffer:
         rng: np.random.Generator,
         verify_steps: int | None = 1_000,
     ):
-        obs_shape = tuple(observation_space.shape)
-        if frame_stack < 1 or obs_shape[0] % frame_stack:
-            raise ValueError(
-                f"{obs_shape[0]} observation channels do not split into "
-                f"{frame_stack} frames; use frame_stack=1 for observations that "
-                "are not plain frame stacks"
-            )
+        self.codec = FrameCodec(observation_space, frame_stack)
         self.rows = capacity // num_envs
         if self.rows < 2:
             raise ValueError(
@@ -99,13 +75,11 @@ class ReplayBuffer:
         self.capacity = self.rows * num_envs
         self.num_envs = num_envs
         self.frame_stack = frame_stack
-        self.obs_shape = obs_shape
-        self.frame_shape = (obs_shape[0] // frame_stack, *obs_shape[1:])
-        self.frame_size = int(np.prod(self.frame_shape))
-        self.encoding = observation_encoding(observation_space)
-        self.frame_bytes = (
-            -(-self.frame_size // 8) if self.encoding == "bits" else self.frame_size
-        )
+        self.obs_shape = self.codec.obs_shape
+        self.frame_shape = self.codec.frame_shape
+        self.frame_size = self.codec.frame_size
+        self.encoding = self.codec.encoding
+        self.frame_bytes = self.codec.frame_bytes
         self.rng = rng
         self.verify_steps = verify_steps
 
@@ -148,68 +122,8 @@ class ReplayBuffer:
         arrays = sum(getattr(self, name).nbytes for name in _ARRAYS)
         return arrays + len(self.finals) * self.frame_bytes
 
-    # --- encoding ----------------------------------------------------------
-
-    def _newest(self, obs: np.ndarray) -> np.ndarray:
-        channels = self.frame_shape[0]
-        return obs[:, -channels:].reshape(len(obs), self.frame_size)
-
-    def _encode(self, frames: np.ndarray) -> np.ndarray:
-        if self.encoding == "bits":
-            return np.packbits(frames.astype(bool), axis=-1)
-        return frames.astype(np.uint8, copy=False)
-
-    def _decode(self, packed: np.ndarray) -> np.ndarray:
-        """``uint8`` frames with the stored values (0/1 for binary masks)."""
-        if self.encoding == "bits":
-            return np.unpackbits(packed, axis=-1, count=self.frame_size)
-        return packed
-
     def _key(self, row: int, slot: int) -> int:
         return row * self.num_envs + slot
-
-    # --- checks ------------------------------------------------------------
-
-    def _blocks(self, obs: np.ndarray) -> np.ndarray:
-        return obs.reshape(len(obs), self.frame_stack, *self.frame_shape)
-
-    # Only the newest frame's values are checked: with the shift and padding
-    # checks, every older frame of a stack is a frame already checked.
-
-    def _check_values(self, obs: np.ndarray, name: str) -> None:
-        if obs.shape[1:] != self.obs_shape:
-            raise ValueError(
-                f"{name} has shape {obs.shape[1:]}, expected {self.obs_shape}"
-            )
-        newest = obs[:, -self.frame_shape[0] :]
-        if self.encoding == "bits" and not np.all((newest == 0) | (newest == 1)):
-            raise ValueError(f"{name} is not binary: bit-packing would lose values")
-
-    def _check_follows(self, before: np.ndarray, after: np.ndarray, slots, name: str):
-        """``after`` must be ``before`` shifted by one frame, for each slot."""
-        if self.frame_stack == 1 or len(slots) == 0:
-            return
-        channels = self.frame_shape[0]
-        old, new = before[slots, channels:], after[slots, :-channels]
-        same = (old == new).reshape(len(slots), -1).all(axis=1)
-        if not same.all():
-            raise ValueError(
-                f"{name} of slot {slots[np.argmin(same)]} is not the previous "
-                "observation shifted by one frame: not a plain frame stack "
-                "(use frame_stack=1)"
-            )
-
-    def _check_padding(self, obs: np.ndarray, slots) -> None:
-        """At an episode start every frame repeats the reset frame."""
-        if self.frame_stack == 1 or len(slots) == 0:
-            return
-        blocks = self._blocks(obs[slots])
-        same = (blocks == blocks[:, :1]).reshape(len(slots), -1).all(axis=1)
-        if not same.all():
-            raise ValueError(
-                f"Episode start of slot {slots[np.argmin(same)]} is not padded "
-                "with its reset frame"
-            )
 
     # --- writing -----------------------------------------------------------
 
@@ -235,15 +149,15 @@ class ReplayBuffer:
         ended = np.flatnonzero(done)
         checking = self.verifying
         if checking:
-            self._check_values(obs, "obs")
-            self._check_padding(obs, np.flatnonzero(self._fresh))
+            self.codec.check_values(obs, "obs")
+            self.codec.check_padding(obs, np.flatnonzero(self._fresh))
             if self._previous is not None:
-                self._check_follows(
+                self.codec.check_follows(
                     self._previous, obs, np.flatnonzero(~self._fresh), "obs"
                 )
             if len(ended):
-                self._check_values(next_obs[ended], "final obs")
-                self._check_follows(obs, next_obs, ended, "final obs")
+                self.codec.check_values(next_obs[ended], "final obs")
+                self.codec.check_follows(obs, next_obs, ended, "final obs")
 
         absolute = self.written
         row = absolute % self.rows
@@ -252,7 +166,7 @@ class ReplayBuffer:
                 self.finals.pop(self._key(absolute - self.rows, slot), None)
 
         self._start = np.where(self._fresh, absolute, self._start)
-        self.frames[row] = self._encode(self._newest(obs))
+        self.frames[row] = self.codec.encode_newest(obs)
         self.actions[row] = action
         self.rewards[row] = reward
         self.terminated[row] = terminated
@@ -260,7 +174,7 @@ class ReplayBuffer:
         self.boundary[row] = done
         self.episode_start[row] = self._start
         if len(ended):
-            finals = self._encode(self._newest(next_obs[ended]))
+            finals = self.codec.encode_newest(next_obs[ended])
             for slot, frame in zip(ended, finals, strict=True):
                 self.finals[self._key(absolute, int(slot))] = frame
 
@@ -279,11 +193,11 @@ class ReplayBuffer:
         running = np.flatnonzero(~self._fresh)
         if self.written and len(running):
             if self.verifying and self._previous is not None:
-                self._check_values(next_obs[running], "cut obs")
-                self._check_follows(self._previous, next_obs, running, "cut obs")
+                self.codec.check_values(next_obs[running], "cut obs")
+                self.codec.check_follows(self._previous, next_obs, running, "cut obs")
             absolute = self.written - 1
             row = absolute % self.rows
-            finals = self._encode(self._newest(next_obs[running]))
+            finals = self.codec.encode_newest(next_obs[running])
             for slot, frame in zip(running, finals, strict=True):
                 self.boundary[row, slot] = True
                 self.finals[self._key(absolute, int(slot))] = frame
@@ -307,8 +221,7 @@ class ReplayBuffer:
     def _gather(self, rows, slots, start, final=None) -> np.ndarray:
         """Encoded frames ``(B, frame_stack, frame_bytes)`` of the stacks whose
         newest frame is at ``rows`` (or is ``final``), oldest first."""
-        offsets = np.arange(self.frame_stack - 1, -1, -1)
-        frame_rows = np.maximum(rows[:, None] - offsets[None, :], start[:, None])
+        frame_rows = stack_rows(rows, start, self.frame_stack)
         packed = self.frames[frame_rows % self.rows, slots[:, None]]
         if final is not None:
             packed[:, -1] = final
@@ -316,7 +229,7 @@ class ReplayBuffer:
 
     def decode(self, packed: np.ndarray) -> np.ndarray:
         """Observations ``(B, *obs_shape)`` as ``uint8`` from gathered frames."""
-        return self._decode(packed).reshape(len(packed), *self.obs_shape)
+        return self.codec.decode(packed)
 
     def get(
         self, rows: np.ndarray, slots: np.ndarray, *, packed: bool = False
