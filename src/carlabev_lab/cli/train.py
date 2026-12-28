@@ -281,6 +281,16 @@ def main(argv: list[str]) -> None:
             raise SystemExit(f"No run to resume at {run.root}")
         saved = yaml.safe_load(run.config.read_text())
         spec, num_envs = RunSpec.model_validate(saved["spec"]), saved["num_envs"]
+        if args.set:
+            asked = override(spec, args.set)
+            if frozen is not None:
+                asked = apply_hparams(asked, frozen)
+            if asked != spec:
+                raise SystemExit(
+                    "--set would change this run: resume it without --set (its "
+                    "settings are in its config.yaml), or start one with another "
+                    "--name"
+                )
         if args.num_envs is not None and args.num_envs != num_envs:
             # Not refused: the Slurm script passes the CPUs of each submission.
             print(f"resuming with the run's {num_envs} envs, not {args.num_envs}")

@@ -174,6 +174,19 @@ def test_a_run_from_before_the_options_were_recorded_still_resumes(calls, capsys
     assert "does not record" in capsys.readouterr().out
 
 
+@pytest.mark.unit
+def test_resuming_with_another_set_is_refused(calls):
+    budget = "algorithm.params.total_timesteps={}".format
+    drl_train("--name", "s", "--set", budget(35_840))
+    with pytest.raises(SystemExit, match="--set would change this run"):
+        drl_train("--resume", "--name", "s", "--set", budget(71_680))
+    drl_train("--resume", "--name", "s", "--set", budget(35_840))
+    assert [spec.algorithm.params["total_timesteps"] for spec, _ in calls] == [
+        35_840,
+        35_840,
+    ]
+
+
 def _same(left, right) -> bool:
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(

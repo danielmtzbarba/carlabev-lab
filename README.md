@@ -46,6 +46,9 @@ uv run --locked drl report tables --runs runs --name eval
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
 - `algorithm.params.total_timesteps` must be a multiple of the steps a learner advances by between budget checks (PPO: `num_envs × num_steps`, 14 × 256 = 3,584 by default; off-policy learners: `num_envs`), so every learner given the same budget trains for exactly that many steps. `drl train` refuses other values and names the nearest valid ones. The default, 4,999,680 = 1,395 × 3,584, is valid with 1, 2, 7 or 14 environments.
 - On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
+- `--resume` continues a run from its last checkpoint, or from step 0 if it has none yet:
+  - it keeps the run's settings, `--deterministic` and evaluation options, and refuses other values (`--set` included); `--eval-envs` may change, and the number of training envs stays the run's;
+  - a finished run is left as it is, with exit status 0, so a job array can be resubmitted whole. `drl eval --name NAME` evaluates it again, into another file.
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - An episode count smaller than a library split is spread evenly over its profiles (use a multiple of their number for equal weights); each episode is the one the full evaluation plays.
 - `drl eval policy STUDY EXPERIMENT --policy autopilot` evaluates a policy that has no checkpoint (see [Rule-based baseline](#rule-based-baseline)).
@@ -131,7 +134,7 @@ The `bc` learner fits PPO's actor-critic to the expert's actions in a demonstrat
 ```bash
 uv run --locked drl data record bc_baseline pilot --out datasets/pilot
 uv run --locked drl train bc_baseline pilot --seed 10000 --dataset datasets/pilot
-uv run --locked drl train bc_baseline pilot --seed 10000 --resume
+uv run --locked drl train bc_baseline pilot --seed 10000 --resume   # only if it was interrupted
 uv run --locked drl eval runs/bc_baseline/pilot/seed_10000 --episodes 52 --name check
 ```
 
