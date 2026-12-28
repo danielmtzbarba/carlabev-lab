@@ -33,11 +33,18 @@ class Episode:
 
 
 def episode_list(
-    protocols: list[ProtocolRef], *, count: int | None, seed: int = EVALUATION_SEED
+    protocols: list[ProtocolRef],
+    *,
+    count: int | None,
+    seed: int = EVALUATION_SEED,
+    namespace: str = "evaluation",
 ) -> list[Episode]:
     """``count`` episodes per protocol. From a library split played in order
-    they are spread evenly over its profiles (`balanced_positions`)."""
-    validate_seed(seed, "evaluation")
+    they are spread evenly over its profiles (`balanced_positions`).
+
+    ``seed`` must come from ``namespace``: evaluation by default, the study's
+    own for playing training scenes (recording)."""
+    validate_seed(seed, namespace)
     episodes = []
     for position, ref in enumerate(protocols):
         suite = f"{position}:{ref.name}"
