@@ -33,7 +33,6 @@ IRRELEVANT_SETTINGS = frozenset(
         "scene_library_path",
         "scene_library_read_only",
         "scene_library_require_hit",
-        "scene_library_generator_version",
         "scenes_path",
         # reward, episode length and bookkeeping
         "reward_mode",

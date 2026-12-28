@@ -200,6 +200,13 @@ def test_settings_that_change_nothing_seen_or_done_may_differ(workspace, monkeyp
     specs = load_studies(Path("studies"))["clone"]
     for name in ("pilot", "claims", "other_reward"):
         assert differing_settings(settings, specs[name]) == [], name
+    # The generator version selects the traffic policy: it is not bookkeeping.
+    version = settings["env"]["scene_library_generator_version"]
+    settings["env"]["scene_library_generator_version"] = "another_traffic"
+    assert differing_settings(settings, specs["pilot"]) == [
+        "env.scene_library_generator_version"
+    ]
+    settings["env"]["scene_library_generator_version"] = version
     # A setting this simulator does not know is a difference, not a default.
     settings["env"]["a_setting_of_another_version"] = True
     assert differing_settings(settings, specs["pilot"]) == [
