@@ -10,6 +10,7 @@ from carlabev_lab.config.scenes import (
     ManifestEntry,
     SceneManifest,
     SuiteEnvSpec,
+    load_manifest,
     load_suite,
     plan_suite,
     save_manifest,
@@ -126,3 +127,26 @@ def test_the_replay_check_samples_every_profile(protocol, monkeypatch):
     monkeypatch.setattr(scene_builder, "CarlaBEV", Simulator)
     scene_builder.verify_strict_replay(Path("unused.db"), manifest, sample_size=5)
     assert set(replayed) == set(PROFILES)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("order", "count"),
+    [("shuffled", 200), ("shuffled", 450), ("sequential", 450)],
+)
+def test_an_episode_s_variant_is_the_drawn_scene_s(protocol, tmp_path, order, count):
+    manifest = load_manifest(Path(protocol.params["manifest"]))
+    entries = [
+        entry.model_copy(update={"variant": entry.profile})
+        for entry in manifest.splits["tuning"]
+    ]
+    labelled = save_manifest(
+        manifest.model_copy(update={"splits": {"tuning": entries}}),
+        tmp_path / "labelled.manifest.json",
+    )
+    ref = ProtocolRef(
+        name="library",
+        params={"manifest": str(labelled), "split": "tuning", "order": order},
+    )
+    episodes = episode_list([ref], count=count)
+    assert [e.variant for e in episodes] == [e.scenario for e in episodes]
