@@ -9,7 +9,7 @@ from torch import nn
 from carlabev_lab.algorithms import ALGORITHMS
 from carlabev_lab.algorithms.normalize import RunningStats
 from carlabev_lab.algorithms.rollout import EpisodeTracker
-from carlabev_lab.core.algorithm import TrainContext
+from carlabev_lab.core.algorithm import FROM_ENVS, TrainContext
 from carlabev_lab.models.actor_critic import build_actor_critic, model_config
 from carlabev_lab.policies.actor import ActorPolicy
 
@@ -76,6 +76,7 @@ def _explained_variance(y_pred: np.ndarray, y_true: np.ndarray) -> float:
 class PPO:
     Params = Params
     action_spaces = ("discrete", "continuous")
+    learns_from = FROM_ENVS
     checkpoint_every = 100_000
 
     def __init__(self, params: Params, context: TrainContext):

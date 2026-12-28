@@ -1,7 +1,7 @@
 import argparse
 import hashlib
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import torch
@@ -9,10 +9,16 @@ import yaml
 
 from carlabev_lab.algorithms import ALGORITHMS
 from carlabev_lab.cli.config_commands import DEFAULT_STUDIES
+from carlabev_lab.cli.demonstrations import (
+    describe,
+    load_training_demonstrations,
+    recorded_by_another_simulator,
+)
 from carlabev_lab.cli.session import default_eval_count, evaluate_to_file, pick_device
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
-from carlabev_lab.core.algorithm import TrainContext
+from carlabev_lab.core.algorithm import FROM_DATASET, TrainContext
+from carlabev_lab.envs.actions import final_action_space
 from carlabev_lab.envs.factory import build_vector_env, replay_frame_stack
 from carlabev_lab.envs.protocols import build_protocol
 from carlabev_lab.metrics.aggregate import summarize_eval_records
@@ -93,6 +99,62 @@ def checkpoint_interval(
     return requested if requested is not None else algorithm_class.checkpoint_every
 
 
+def training_dataset(
+    args: argparse.Namespace, spec: RunSpec, algorithm_class, saved: dict | None
+):
+    """The demonstrations the run learns from and what it records of them, or
+    ``(None, None)`` for a learner that drives. Called before anything is created."""
+    name = spec.algorithm.name
+    if algorithm_class.learns_from != FROM_DATASET:
+        if args.dataset is not None or args.dataset_episodes is not None:
+            raise SystemExit(
+                f"{name} learns by driving in training envs: it takes no --dataset"
+            )
+        return None, None
+    kind, _ = final_action_space(spec.env)
+    if kind not in algorithm_class.action_spaces:
+        raise SystemExit(
+            f"{name} needs a {' or '.join(algorithm_class.action_spaces)} action "
+            f"space; this experiment's is {kind}"
+        )
+    earlier = (saved or {}).get("dataset")
+    root, episodes = args.dataset, args.dataset_episodes
+    if earlier is not None:
+        root = root or Path(earlier["path"])  # it may have moved: --dataset says
+        if episodes is not None and episodes != earlier["requested_episodes"]:
+            raise SystemExit(
+                "This run was created with another --dataset-episodes; resume it "
+                "without that option"
+            )
+        episodes = earlier["requested_episodes"]
+    if root is None:
+        raise SystemExit(
+            f"{name} learns from demonstrations: pass --dataset DIR (record one "
+            f"with drl data record {spec.study_id} {spec.experiment} --out DIR)"
+        )
+    try:
+        data = load_training_demonstrations(root, episodes=episodes, spec=spec)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    if earlier is not None and data.fingerprint != earlier["fingerprint"]:
+        raise SystemExit(
+            f"{root} is not the dataset this run learned from: resume it on the "
+            "same demonstrations"
+        )
+    print(
+        f"dataset {root}: {len(data.positions):,} successful episodes, "
+        f"{len(data):,} decisions"
+    )
+    if data.settings["preliminary"]:
+        print("warning: the dataset is preliminary (see its manifest)")
+    if recorded_by_another_simulator(data):
+        print(
+            "warning: the dataset was recorded by another simulator source than "
+            "the one installed, which evaluates the policy"
+        )
+    return data, earlier or describe(root, data, episodes)
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="drl train")
     parser.add_argument("study")
@@ -108,6 +170,18 @@ def parse(argv: list[str]) -> argparse.Namespace:
         "--hparams",
         type=Path,
         help="frozen hyperparameters (drl tune freeze) merged into algorithm.params",
+    )
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        help="demonstrations (drl data record) for a learner that learns from "
+        "them, such as bc; refused for learners that drive",
+    )
+    parser.add_argument(
+        "--dataset-episodes",
+        type=int,
+        help="learn from this many of the dataset's successful episodes, spread "
+        "over its profiles (default: all of them)",
     )
     parser.add_argument("--name", help="suffix for the run folder, e.g. with --set")
     parser.add_argument("--studies", type=Path, default=DEFAULT_STUDIES)
@@ -159,6 +233,7 @@ def main(argv: list[str]) -> None:
     checkpoint_every = checkpoint_interval(
         args.checkpoint_every, saved, algorithm_class
     )
+    data, learned_from = training_dataset(args, spec, algorithm_class, saved)
     if not args.resume:
         check_budget(algorithm_class, params, num_envs)
         run.create(
@@ -168,6 +243,7 @@ def main(argv: list[str]) -> None:
             num_envs=num_envs,
             checkpoint_every=checkpoint_every,
             **({"hparams": frozen} if frozen is not None else {}),
+            **({"dataset": learned_from} if data is not None else {}),
         )
 
     periodic = default_eval_count(spec, args.eval_episodes)
@@ -190,6 +266,7 @@ def main(argv: list[str]) -> None:
         ),
         checkpoint_every=checkpoint_every,
         resume=args.resume,
+        dataset=data,
     )
 
 
@@ -209,29 +286,36 @@ def run_training(
     checkpoint_every: int,
     deterministic: bool = False,
     resume: bool = False,
+    dataset=None,
     on_evaluation: Callable[[int, dict, bool], None] | None = None,
 ) -> dict[str, float]:
     """Train one run in ``run`` (created, or resumed) and return the summary of
     its final evaluation.
+
+    A learner that learns from a ``dataset`` gets no training envs and no
+    training protocol; evaluation is the same for every learner.
 
     ``on_evaluation(step, summary, finished)`` is called after every periodic
     and the final evaluation; hyperparameter tuning reports and prunes there.
     """
     rng = seed_everything(seed, deterministic=deterministic)
     final: dict[str, float] = {}
-    envs = build_vector_env(spec.env, num_envs=num_envs, seed=seed)
-    protocol = build_protocol(
-        spec.train,
-        seed=seed,
-        key=f"{spec.study_id}:train",
-        num_envs=num_envs,
-    )
-    with closing(envs):
+    envs = protocol = None
+    if algorithm_class.learns_from != FROM_DATASET:
+        envs = build_vector_env(spec.env, num_envs=num_envs, seed=seed)
+        protocol = build_protocol(
+            spec.train,
+            seed=seed,
+            key=f"{spec.study_id}:train",
+            num_envs=num_envs,
+        )
+    with closing(envs) if envs is not None else nullcontext():
         context = TrainContext(
             rng,
             device,
             envs=envs,
             protocol=protocol,
+            dataset=dataset,
             frame_stack=replay_frame_stack(spec.env),
         )
         algorithm = algorithm_class(params, context)

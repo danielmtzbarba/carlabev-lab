@@ -21,7 +21,7 @@ from torch.nn import functional as F
 
 from carlabev_lab.algorithms import ALGORITHMS
 from carlabev_lab.algorithms.off_policy import unpack_observations
-from carlabev_lab.core.algorithm import TrainContext
+from carlabev_lab.core.algorithm import FROM_DATASET, TrainContext
 from carlabev_lab.models.actor_critic import build_actor_critic, model_config
 from carlabev_lab.policies.actor import ActorPolicy
 
@@ -44,6 +44,7 @@ class Params(BaseModel):
 class BC:
     Params = Params
     action_spaces = ("discrete",)
+    learns_from = FROM_DATASET
     checkpoint_every = 10_000
     """In gradient steps."""
 
