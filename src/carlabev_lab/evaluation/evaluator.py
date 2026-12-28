@@ -5,6 +5,7 @@ import numpy as np
 
 from carlabev_lab.core.policy import Policy
 from carlabev_lab.core.records import EpisodeRecord
+from carlabev_lab.core.vector_info import replace_slots
 from carlabev_lab.evaluation.episodes import Episode
 
 METRICS_SCHEMA_VERSION = 1
@@ -159,7 +160,7 @@ def evaluate(
     obs, info = None, {}
 
     def refill(mask):
-        nonlocal obs
+        nonlocal obs, info
         for slot in np.flatnonzero(mask):
             playing[slot] = pending.popleft() if pending else None
             # An idle slot still has to be reset before it can be stepped again.
@@ -172,6 +173,8 @@ def evaluate(
         for slot in np.flatnonzero(mask):
             descriptor = reset_info.get("scene_descriptor", {})
             scenes[slot] = str(_value(descriptor, "scene_key", slot, ""))
+        # The reset slots' info replaces that of the episodes they finished.
+        info = replace_slots(info, reset_info, mask)
         policy.reset(mask)
 
     refill(np.ones(num_envs, dtype=bool))

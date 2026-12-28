@@ -35,7 +35,7 @@ def build_pruner(tuning: TuningSpec) -> optuna.pruners.BasePruner:
         return optuna.pruners.NopPruner()
     return optuna.pruners.MedianPruner(
         n_startup_trials=pruner.startup_trials,
-        # In environment steps: reports are keyed by the learner's global step.
+        # In environment steps: reports are keyed by their scheduled step.
         n_warmup_steps=math.ceil(pruner.warmup_fraction * tuning.budget),
         interval_steps=1,
     )

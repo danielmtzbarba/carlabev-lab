@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
+from itertools import chain, zip_longest
 from pathlib import Path
 from typing import Any, Literal
 
@@ -242,3 +244,23 @@ def save_manifest(manifest: SceneManifest, path: Path) -> Path:
 
 def load_manifest(path: Path) -> SceneManifest:
     return SceneManifest.model_validate(json.loads(path.read_text(encoding="utf-8")))
+
+
+def balanced_positions(entries: Sequence[ManifestEntry], count: int) -> list[int]:
+    """Positions of ``count`` episodes spread evenly over a split's strata.
+
+    Manifests list one profile after another, so their first entries are not a
+    sample of the split. Strata (family, profile, variant) take turns, each in
+    its manifest order. Positions come back sorted and continue past the end of
+    the split for further passes, so a whole split keeps its order and every
+    position is the same episode as in a full evaluation.
+    """
+    strata: dict[tuple[str, str, str], list[int]] = {}
+    for position, entry in enumerate(entries):
+        key = (entry.family, entry.profile, entry.variant)
+        strata.setdefault(key, []).append(position)
+    turns = chain.from_iterable(zip_longest(*(strata[key] for key in sorted(strata))))
+    order = [position for position in turns if position is not None]
+    passes, rest = divmod(count, len(entries))
+    done = passes * len(entries)
+    return sorted([*range(done), *(done + position for position in order[:rest])])
