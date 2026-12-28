@@ -1,13 +1,13 @@
 # Off-policy baselines: DQN (Double-DQN target) and SAC-Discrete on the 30-action
 # profile, SAC on the 2D continuous action space (steering, combined
 # acceleration). Same environment, scenes and reward as the action and trainer
-# ablation: trained on the navigation_v1 library's train split, curriculum off,
+# ablation: trained on the navigation_v2 library's train split, curriculum off,
 # training seeds. Evaluated on the library's eval split: claim runs never use
 # the tuning split, which is for tuning.
 # Hyperparameters are each learner's defaults (placeholders until tuned) and the
 # budget is the default 4,999,680 steps (1,395 rollouts of 14 x 256) until the
 # final budget is fixed; both change here, not in code.
-# Needs libs/navigation_v1.db (drl scene build --suite navigation_v1).
+# Needs libs/navigation_v2.db (drl scene build --suite navigation_v2).
 study_id: off_policy_baselines
 base:
   env:
@@ -20,21 +20,21 @@ base:
     traffic_enabled: true
     scene_library:
       enabled: true
-      path: libs/navigation_v1.db
+      path: libs/navigation_v2.db
       read_only: true
       require_hit: true
   algorithm: {name: dqn}
   train:
     name: library
     params:
-      manifest: libs/navigation_v1.manifest.json
+      manifest: libs/navigation_v2.manifest.json
       split: train
       order: shuffled
   eval:
     protocols:
     - name: library
       params:
-        manifest: libs/navigation_v1.manifest.json
+        manifest: libs/navigation_v2.manifest.json
         split: eval
         order: sequential
     policy_mode: deterministic

@@ -26,6 +26,7 @@ class SuiteEnvSpec(Spec):
     fps: int = 60
     physics_dt: float | None = None
     traffic_enabled: bool = True
+    signals_enabled: bool = False
     generator_version: str | None = None
 
 

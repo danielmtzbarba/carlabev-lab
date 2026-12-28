@@ -77,7 +77,7 @@ CHECK_TITLES = {
     "eval": "Fixed-list invariance, Parquet export & rliable",
     "algo": "PPO synthetic math & driving PoC (clip vs. normalize)",
 }
-DEFAULT_SUITE = Path("configs/suites/navigation_v1.yaml")
+DEFAULT_SUITE = Path("configs/suites/navigation_v2.yaml")
 Status = Literal["PASS", "WARN", "FAIL"]
 
 

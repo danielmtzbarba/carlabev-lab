@@ -8,7 +8,7 @@ A Python lab for training and evaluating driving policies in [CarlaBEV](https://
 
 ## Install
 
-Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile installs [CarlaBEV 0.9.1](https://pypi.org/project/carlabev/0.9.1/) from PyPI. Run commands from the repository root, where `assets/scenes/` is.
+Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile pins CarlaBEV to a Git revision with Town01 traffic lights. Run commands from the repository root, where `assets/scenes/` is.
 
 ```bash
 uv sync --locked
@@ -82,17 +82,16 @@ An infraction type a table does not list is an error. Statistics follow rliable 
 
 ## Scene libraries
 
-Suites live in `configs/suites/` (e.g. `navigation_v1`) with disjoint `train`, `tuning` and `eval` splits:
+The `navigation_v2` suite enables Town01 traffic lights in all four profiles across the train, tuning and eval splits. The `no_traffic` profile removes background vehicles and keeps the lights. Build a fresh library before running library-backed studies. Older `navigation_v1` caches lack signals and use different seeds.
 
 ```bash
-uv run --locked drl scene build --suite navigation_v1 --shards 4 --out libs/navigation_v1.db
-uv run --locked drl scene verify --library libs/navigation_v1.db --content-check --replay-sample 5
-uv run --locked drl scene freeze --library libs/navigation_v1.db
+uv run --locked drl scene build --suite navigation_v2 --shards 4 --out libs/navigation_v2.db
+uv run --locked drl scene verify --library libs/navigation_v2.db --content-check --replay-sample 5
 ```
 
-For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combine shards with `drl scene merge --out libs/navigation_v1.db --inputs 'libs/shard_*.db'`. Library-backed studies use `name: library` protocols with `env.scene_library.enabled: true`, `read_only: true`, and `require_hit: true`.
+Verification checks for stored traffic lights and reports route overlap across splits. Resolve shared routes before running `drl scene freeze --library libs/navigation_v2.db` for a benchmark. A scene may have working signals outside the ego route.
 
-The other commands listed by `drl --help` are not implemented yet, hyperparameter search among them. PPO is the only algorithm.
+For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combine shards with `drl scene merge --out libs/navigation_v2.db --inputs 'libs/shard_*.db'`. Library-backed studies use `name: library` protocols with `env.scene_library.enabled: true`, `read_only: true`, and `require_hit: true`.
 
 ## Layout and outputs
 
@@ -173,7 +172,7 @@ Seeds come from disjoint ranges (`tracking/seeding.py`), so decision-making runs
 
 `drl train` refuses a seed outside its study's namespace before creating anything.
 
-The `action_trainer_ablation` study crosses the four non-Gaussian action spaces above with reward clipping or normalisation, return normalisation off or on, and three entropy schedules (`ent_coef` 0.015 with cosine decay to 0.2× or 0.5×, or constant): 48 experiments of 999,936 steps (279 rollouts of 14 × 256, about 1M). `tools/action_trainer_ablation.py` writes the YAML; edit the tool, not the file. It needs the `navigation_v1` library (see [Scene libraries](#scene-libraries)). With tuning seeds 10000–10004:
+The `action_trainer_ablation` study crosses the four non-Gaussian action spaces above with reward clipping or normalisation, return normalisation off or on, and three entropy schedules (`ent_coef` 0.015 with cosine decay to 0.2× or 0.5×, or constant): 48 experiments of 999,936 steps (279 rollouts of 14 × 256, about 1M). `tools/action_trainer_ablation.py` writes the YAML; edit the tool, not the file. It needs the `navigation_v2` library (see [Scene libraries](#scene-libraries)). With tuning seeds 10000–10004:
 
 ```bash
 mkdir -p logs

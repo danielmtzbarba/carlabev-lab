@@ -195,8 +195,9 @@ def test_run_spec_enforces_strict_mode_for_library_protocols(tmp_path):
 @pytest.mark.unit
 def test_suite_configs_load_and_shards_partition_disjointly():
     suites = load_suites(SUITES)
-    assert "navigation_v1" in suites
-    nav = suites["navigation_v1"]
+    assert "navigation_v2" in suites
+    nav = suites["navigation_v2"]
+    assert nav.env.signals_enabled
     assert set(nav.splits) == {"train", "tuning", "eval"}
 
     suite = SuiteSpec(
@@ -446,10 +447,47 @@ def test_sharded_merge_idempotency_conflict_and_cross_split_detection(tmp_path):
 @pytest.mark.integration
 @pytest.mark.envdep
 def test_parallel_sharded_build_auto_merges_and_replays(tmp_path):
-    suite_file = tiny_suite_yaml(tmp_path / "tiny_nav.yaml")
+    suite = load_suites(SUITES)["navigation_v2"]
     out_db = tmp_path / "parallel.db"
 
-    scene_cli.build(["--suite", str(suite_file), "--shards", "2", "--out", str(out_db)])
+    scene_cli.build(
+        [
+            "--suite",
+            suite.suite_id,
+            "--episodes-per-profile",
+            "1",
+            "--shards",
+            "2",
+            "--out",
+            str(out_db),
+        ]
+    )
     scene_cli.verify(["--library", str(out_db), "--replay-sample", "2"])
     manifest = load_manifest(default_manifest_path(out_db))
-    assert sum(len(entries) for entries in manifest.splits.values()) == 6
+    assert manifest.env.signals_enabled
+    assert sum(map(len, manifest.splits.values())) == 3 * len(suite.profiles)
+    with closing(sqlite3.connect(out_db)) as db:
+        for entries in manifest.splits.values():
+            assert {entry.profile for entry in entries} == {
+                p.id for p in suite.profiles
+            }
+            for entry in entries:
+                assert entry.options["signals_enabled"] is True
+                (actors,) = db.execute(
+                    "SELECT actors_json FROM scenes WHERE scene_key = ?",
+                    (entry.scene_key,),
+                ).fetchone()
+                assert len(json.loads(actors)["signals"]) == 36
+
+        # A stale cache with a valid route but missing lights must fail verification.
+        payload = json.loads(actors)
+        payload["signals"] = []
+        db.execute(
+            "UPDATE scenes SET actors_json = ? WHERE scene_key = ?",
+            (json.dumps(payload), entry.scene_key),
+        )
+        db.commit()
+    assert any(
+        "Missing traffic lights" in error
+        for error in verify_library(out_db, check_hash=False).errors
+    )
