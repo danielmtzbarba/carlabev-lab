@@ -187,6 +187,7 @@ def test_train_resume_and_eval_through_the_cli(monkeypatch, tmp_path, name):
         train.main(
             experiment + size + studies + ["--resume", "--checkpoint-every", "64"]
         )
+    (run / "checkpoints" / "final.pt").unlink()  # killed in its final evaluation
     train.main(experiment + size + studies + ["--resume"])  # restores the replay
     evaluate.main(
         [str(run), "--episodes", "2", "--num-envs", "1", "--device", "cpu"]

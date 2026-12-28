@@ -304,6 +304,7 @@ def test_evaluation_checkpoints_and_console_count_gradient_steps(drl_train, caps
 @pytest.mark.envdep
 def test_resuming_refuses_other_demonstrations(drl_train, workspace, tmp_path):
     run = drl_train("--dataset-episodes", "2")
+    (run / "checkpoints" / "final.pt").unlink()  # killed in its final evaluation
     with pytest.raises(SystemExit, match="another --dataset-episodes"):
         drl_train("--resume", "--dataset-episodes", "3")
     other = tmp_path / "other"

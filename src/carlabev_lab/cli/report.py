@@ -34,6 +34,7 @@ EPISODE_INTERVALS = (
     "  [dim]one rule-based run, intervals over episodes: rates by Wilson, "
     "differences of rates by Newcombe, the rest by bootstrap[/dim]"
 )
+ONE_SEED = "  [dim]one seed: no spread over seeds, so no std or interval[/dim]"
 TABLE_METRICS = (
     "success",
     "route_completed",
@@ -221,6 +222,8 @@ def aggregate(argv: list[str]) -> None:
         console.print(out)
         if by_episode:
             console.print(EPISODE_INTERVALS)
+        elif first["seeds"] == 1:
+            console.print(ONE_SEED)
 
     written = [args.out]
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +234,7 @@ def aggregate(argv: list[str]) -> None:
         rows = []
         for metric in metric_names:
             point, low, high = improvement_from_runs(
-                runs, a, b, metric, reps=args.reps, seed=args.seed
+                runs, a, b, metric, single=single, reps=args.reps, seed=args.seed
             )
             rows.append(
                 {
@@ -400,6 +403,8 @@ def tables(argv: list[str]) -> None:
         console.print(out)
         if by_episode:
             console.print(EPISODE_INTERVALS)
+        elif rows.iloc[0]["seeds"] == 1:
+            console.print(ONE_SEED)
 
         if differences is None:
             continue

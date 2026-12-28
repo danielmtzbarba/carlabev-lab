@@ -68,8 +68,8 @@ def episode_list(
                 ref.params.get("split") or slot_opts.get("scene_split") or "evaluation"
             )
             variant = ""
-            if entries is not None and index < len(entries):
-                variant = entries[index].variant
+            if entries is not None:
+                variant = protocol.entry(0, index).variant
             episodes.append(
                 Episode(index, suite, seeds[0], slot_opts, split=split, variant=variant)
             )

@@ -225,12 +225,18 @@ class LibraryProtocol(ResetProtocol):
                 f"Manifest {params.manifest!r} has no entries for split {params.split!r}"
             )
 
-    def options(self, slot, count, rng):
+    def _pick(self, slot, count, rng):
         if self.params.order == "sequential":
             index = (count * len(self.counts) + slot) % len(self.entries)
-            entry = self.entries[index]
-        else:
-            entry = rng.choice(self.entries)
+            return self.entries[index]
+        return rng.choice(self.entries)
+
+    def entry(self, slot: int, count: int):
+        """The manifest entry behind the ``count``-th episode of ``slot``."""
+        return self._pick(slot, count, random.Random(self._draw(slot, count)))
+
+    def options(self, slot, count, rng):
+        entry = self._pick(slot, count, rng)
         opts = dict(entry.options)
         if self.params.vary:
             opts["variation_seed"] = rng.randrange(2**31)

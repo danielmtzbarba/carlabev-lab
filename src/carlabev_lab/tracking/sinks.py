@@ -19,6 +19,24 @@ def _atomic_write_text(path: Path, text: str) -> None:
     os.replace(partial, path)
 
 
+def _rows_up_to(path: Path, step: int) -> list[dict]:
+    """The rows up to ``step``. A killed process can leave its last line half
+    written: that one is dropped; any other unreadable line is an error."""
+    kept = []
+    for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            if line.endswith("\n"):
+                raise
+            break
+        if int(row["step"]) <= step:
+            kept.append(row)
+    return kept
+
+
 class CsvTable:
     """Append rows with a `step` column; `truncate` drops rows from an abandoned run."""
 
@@ -80,7 +98,7 @@ class JsonLinesTable:
     def truncate(self, step: int) -> None:
         if not self.path.exists():
             return
-        kept = [row for row in self.rows() if int(row["step"]) <= step]
+        kept = _rows_up_to(self.path, step)
         payload = "".join(json.dumps(row) + "\n" for row in kept)
         _atomic_write_text(self.path, payload)
 
@@ -103,7 +121,7 @@ class JsonLines:
     def truncate(self, step: int) -> None:
         if not self.path.exists():
             return
-        kept = [row for row in self.rows() if int(row["step"]) <= step]
+        kept = _rows_up_to(self.path, step)
         payload = "".join(json.dumps(row) + "\n" for row in kept)
         _atomic_write_text(self.path, payload)
 

@@ -4,7 +4,8 @@
 #   STUDY=navigation_difficulty EXPERIMENTS="exp_1 exp_2 exp_3 exp_4" \
 #   SEEDS="2 3 5 7 11 13 17 19 23 29" sbatch --array=0-39 infra/slurm/train_array.sh
 # A learner that learns from demonstrations (bc) also needs DATASET=DIR.
-# Resubmitting a task resumes it from its last checkpoint.
+# Resubmitting a task resumes it from its last checkpoint, or from step 0 if it
+# has none yet. A finished task is left as it is.
 #SBATCH --job-name=carlabev_train
 #SBATCH --output=logs/train_%A_%a.out
 #SBATCH --nodes=1
@@ -38,7 +39,7 @@ if [[ ! -x "${DRL}" ]]; then
 fi
 
 resume=()
-if [[ -f "runs/${STUDY}/${experiment}/seed_${seed}/checkpoints/last.pt" ]]; then
+if [[ -f "runs/${STUDY}/${experiment}/seed_${seed}/config.yaml" ]]; then
     resume=(--resume)
 fi
 

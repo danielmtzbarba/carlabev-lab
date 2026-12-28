@@ -8,7 +8,7 @@ A Python lab for training and evaluating driving policies in [CarlaBEV](https://
 
 ## Install
 
-Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile pins CarlaBEV to a Git revision with Town01 traffic lights. Run commands from the repository root, where `assets/scenes/` is.
+Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile pins CarlaBEV to a Git revision of [carlabev-env](https://github.com/danielmtzbarba/carlabev-env) with Town01 traffic lights. Run commands from the repository root, where `assets/scenes/` is.
 
 ```bash
 uv sync --locked
@@ -26,6 +26,9 @@ Each file in `configs/studies/` has a `base` run specification and a set of expe
 | `navigation_difficulty` | Traffic difficulty settings. |
 | `navigation_medium_*` | Observations at medium difficulty: field of view anchors, semantic channels, temporal fusion. |
 | `action_trainer_ablation` | Action spaces crossed with PPO trainer settings, on tuning seeds and the scene library's tuning split (see [Action spaces and seeds](#action-spaces-and-seeds)). |
+| `off_policy_baselines` | DQN, SAC-Discrete and SAC on the navigation library (see [Off-policy learners](#off-policy-learners)). |
+| `baseline_tuning` | Hyperparameter search for PPO and the off-policy learners on tuning seeds and the tuning split (see [Hyperparameter tuning](#hyperparameter-tuning)). |
+| `bc_baseline` | Behaviour cloning of the rule-based expert, with proof-of-concept placeholders (see [Behaviour cloning](#behaviour-cloning)). |
 
 ```bash
 uv run --locked drl config list
@@ -45,12 +48,16 @@ uv run --locked drl report tables --runs runs --name eval
 
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
 - `algorithm.params.total_timesteps` must be a multiple of the steps a learner advances by between budget checks (PPO: `num_envs × num_steps`, 14 × 256 = 3,584 by default; off-policy learners: `num_envs`), so every learner given the same budget trains for exactly that many steps. `drl train` refuses other values and names the nearest valid ones. The default, 4,999,680 = 1,395 × 3,584, is valid with 1, 2, 7 or 14 environments.
-- On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
+- On CPU a resumed run reproduces an uninterrupted one exactly; on a GPU this needs `--deterministic`, and `drl validate` checks it there. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
+- `--resume` continues a run from its last checkpoint, or from step 0 if it has none yet:
+  - it keeps the run's settings, `--deterministic` and evaluation options, and refuses other values (`--set` included); `--eval-envs` may change, and the number of training envs stays the run's;
+  - a finished run is left as it is, with exit status 0, so a job array can be resubmitted whole. `drl eval --name NAME` evaluates it again, into another file.
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - An episode count smaller than a library split is spread evenly over its profiles (use a multiple of their number for equal weights); each episode is the one the full evaluation plays.
 - `drl eval policy STUDY EXPERIMENT --policy autopilot` evaluates a policy that has no checkpoint (see [Rule-based baseline](#rule-based-baseline)).
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
 - `drl report aggregate` writes, per group (`study/experiment`) and metric, the mean ± std across seeds and the interquartile mean (IQM) with a 95% stratified bootstrap interval to `results/summary.csv`. `--task-key` sets the strata (default `suite,family,profile,variant`), `--metrics` selects metrics, `--reps` and `--seed` set the bootstrap. `--compare A B` adds the probability that A is better than B on every selected metric (`results/summary_compare.csv`); for metrics where lower is better it is computed on negated scores, so it always reads "A is better". Both groups must have results on the same strata.
+- A learner with one seed gets its estimates without a std or an interval (`interval` is `none`), as does `--compare` against it: one seed says nothing about the spread over seeds.
 - `drl report tables` writes one row per family and trigger mode with an unweighted family mean (`results/tables/families.csv`) and, for families evaluated in both trigger modes, reactive minus non-reactive differences paired by training seed with a 95% interval (`results/tables/variants.csv`). A group that cannot be paired is skipped with a warning.
 - `--external GROUP=PATH` (both report commands, repeatable, globs allowed) adds episode records produced outside the lab, for example by a CARLA harness. Each JSONL line holds the run identity, a `source`, one episode's `episode_info` as the simulator defines it, and optional flat `extra` columns; see `src/carlabev_lab/evaluation/external.py`. Metrics are validated against the simulator's contracts and scored exactly like the lab's own episodes.
 - Episodes whose route has no length are kept in the episode file with `invalid_reason` set, left out of every metric, and counted (`invalid_episodes`). `drl scene verify` and `freeze` reject such scenes.
@@ -74,7 +81,7 @@ uv run --locked drl eval policy navigation exp_1 --policy autopilot --suite high
   - rates (success, collision, ...) get Wilson intervals, which are not empty when every episode has the same outcome;
   - reactive minus non-reactive differences of rates get Newcombe intervals, unpaired;
   - Driving Score, route completion and collisions per km get a bootstrap of episodes within profile and variant, and no interval when nothing varies;
-  - `--compare` has no such treatment: against a single rule-based run its interval reflects only the other group's seeds.
+  - `--compare` has no such treatment: against a single rule-based run its interval reflects only the other group's seeds, and it has none if that group has fewer than two.
 - `--suite`, `--library`, `--episodes`, `--num-envs`, `--vector`, `--format` and `--quiet` work as for `drl eval`.
 
 ## Demonstrations
@@ -131,7 +138,7 @@ The `bc` learner fits PPO's actor-critic to the expert's actions in a demonstrat
 ```bash
 uv run --locked drl data record bc_baseline pilot --out datasets/pilot
 uv run --locked drl train bc_baseline pilot --seed 10000 --dataset datasets/pilot
-uv run --locked drl train bc_baseline pilot --seed 10000 --resume
+uv run --locked drl train bc_baseline pilot --seed 10000 --resume   # only if it was interrupted
 uv run --locked drl eval runs/bc_baseline/pilot/seed_10000 --episodes 52 --name check
 ```
 
@@ -157,7 +164,7 @@ The lab reports what the simulator reports: every value comes from the simulator
 | `route_completion` | The simulator's route completion. |
 | `driving_score` | Route completion times infraction penalties (below). |
 | `comfortable` | Every nuPlan comfort threshold holds on the simulator's per-episode extrema (`metrics/comfort.py`, table `nuplan_comfort_v1`). |
-| `collisions_per_km` and by type | Collisions over distance driven, summed over a run's episodes; undefined for a run that drove no distance. |
+| `collisions_per_km` and by type | Per suite, family, profile and variant of a run: collisions over distance driven (both summed over its episodes); then the mean over those, so profiles weigh the same whatever their route lengths. The same in `drl report aggregate`, `drl report tables` and the training and tuning summary. Undefined if one of them drove no distance. |
 
 Driving Score: `DS = RC × Π coefficient^count`, where route completion `RC = max(0, (route_progress_m − distance_offroad_m) / route_length_m)`, so only a run that completes its route without leaving the road has `RC = 1`. Coefficient tables are versioned and every summary records the one used:
 
@@ -181,6 +188,8 @@ Verification checks for stored traffic lights and reports route overlap across s
 
 For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combine shards with `drl scene merge --out libs/navigation_v2.db --inputs 'libs/shard_*.db'`. Library-backed studies use `name: library` protocols with `env.scene_library.enabled: true`, `read_only: true`, and `require_hit: true`.
 
+Of the commands listed by `drl --help`, `report curves` and `bench throughput` are not implemented yet.
+
 ## Layout and outputs
 
 `src/carlabev_lab/` is layered, and `tests/lab/test_architecture.py` enforces the imports between layers.
@@ -190,9 +199,12 @@ For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combi
 | `core` | Interfaces and records |
 | `config` | Study loading and validation |
 | `envs` | Environment factory, reset protocols; the only package that imports CarlaBEV |
-| `models`, `algorithms`, `policies` | Networks, PPO, inference |
+| `models`, `algorithms`, `policies` | Networks; learners `ppo`, `dqn`, `sac`, `sac_discrete` and `bc`; inference |
+| `data`, `tuning` | Scene libraries and demonstration datasets; hyperparameter search |
 | `training`, `evaluation`, `metrics` | Runner and callbacks, fixed-list evaluation, aggregation |
 | `tracking`, `cli` | Run folders, seeds, logs; commands |
+
+`provenance.json` identifies the simulator by version, by commit (when installed from git) and by a hash of its source, which also identifies an editable install.
 
 A run folder `runs/<study>/<experiment>/seed_<seed>/` holds `config.yaml`, `provenance.json`, `metrics.jsonl`, `tensorboard/`, `checkpoints/` and `episodes/` (`train.jsonl` for streaming training episodes and `eval*.parquet` for evaluated episodes, one row per episode). Evaluated-episode files have the required columns listed in `EPISODE_COLUMNS` (`src/carlabev_lab/evaluation/storage.py`) plus prefixed groups: `infraction/` (counts by type), `comfort/`, `ttc/`, `hazard/`, `seeds/` and, for external records, `extra/`. CSV works as well as Parquet.
 

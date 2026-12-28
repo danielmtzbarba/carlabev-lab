@@ -10,6 +10,23 @@ from carlabev_lab.tracking.sinks import JsonLines, JsonLinesTable
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.unit
+def test_the_readme_names_every_study_learner_and_missing_command():
+    from carlabev_lab.algorithms import ALGORITHMS
+    from carlabev_lab.cli.app import COMMANDS
+
+    readme = (ROOT / "README.md").read_text()
+    for path in (ROOT / "configs" / "studies").glob("*.yaml"):
+        grouped = path.stem.startswith("navigation_medium_")
+        name = "navigation_medium_*" if grouped else path.stem
+        assert f"| `{name}` |" in readme, name
+    for name in ALGORITHMS.names():
+        assert f"`{name}`" in readme, name
+    stubs = [f"`{name}`" for name, c in COMMANDS.items() if c.target is None]
+    line = next(line for line in readme.split("\n") if "not implemented yet" in line)
+    assert all(stub in line for stub in stubs), stubs
+
+
 @pytest.mark.integration
 @pytest.mark.envdep
 def test_train_resume_eval_and_report(monkeypatch, tmp_path):
@@ -38,6 +55,7 @@ def test_train_resume_eval_and_report(monkeypatch, tmp_path):
     train_rows = JsonLinesTable(run / "episodes" / "train.jsonl").rows()
     assert train_rows and "terminated" in train_rows[0] and "truncated" in train_rows[0]
 
+    (run / "checkpoints" / "final.pt").unlink()  # killed in its final evaluation
     train.main(experiment + size + runs + ["--resume"])
     evaluate.main(
         [str(run), "--episodes", "2", "--num-envs", "1", "--device", "cpu"]

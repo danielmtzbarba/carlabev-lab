@@ -16,19 +16,26 @@ Metric set:
   ``off_road``, ``out_of_bounds``.
 - ``route_completion`` (the simulator's value) and ``driving_score``.
 - ``comfortable``: every nuPlan comfort check passes.
-- Collisions per km, total and by type: collisions over distance driven, summed
-  over a run's episodes (a ratio of sums, so short episodes do not dominate).
-  Undefined (NaN) for a run that drove no distance.
+- Collisions per km, total and by type: within each cell (suite, family, profile,
+  variant) of a run, collisions over distance driven (a ratio of sums, so short
+  episodes do not dominate), then the mean over cells, so that a profile with
+  long routes does not outweigh the others. Coarser rows average their cells.
+  Undefined (NaN) if a cell drove no distance. The same in every report and in
+  the training and tuning summary.
 
 Invalid episodes (``invalid_reason`` set by the evaluator) are left out of every
 metric and counted.
+
+One seed of a learner says nothing about the spread over seeds: it gets its
+estimates without a std or an interval (``interval`` is ``none``), and so does
+a probability of improvement that rests on one.
 
 A group that is one run of a rule-based policy has no seeds to resample: its
 estimate is the mean and its interval is over episodes (`metrics.single_run`).
 Every table says which in its ``uncertainty`` and ``interval`` columns.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from functools import reduce
 
 import numpy as np
@@ -67,6 +74,7 @@ PER_KM = {
     **{f"{name}_per_km": (name,) for name in COLLISIONS},
 }
 METRICS = (*RATES, *PER_KM)
+TASK_KEY = ("suite", "family", "profile", "variant")
 REQUIRED_COLUMNS = (
     "termination",
     "route_length_m",
@@ -136,8 +144,8 @@ class RunningSummary:
         self.invalid = 0
         self.valid = 0
         self.sums = dict.fromkeys(self.RATE_KEYS, 0.0)
-        self.km = 0.0
-        self.collisions = 0
+        # (collisions, km) per cell
+        self.driven: dict[tuple[str, ...], tuple[int, float]] = {}
 
     def add(self, record: EpisodeRecord) -> None:
         if record.invalid_reason:
@@ -160,8 +168,12 @@ class RunningSummary:
         }
         for key, number in values.items():
             self.sums[key] += float(number)
-        self.km += record.distance_driven_m / 1000.0
-        self.collisions += sum(record.infractions.get(c, 0) for c in COLLISIONS)
+        cell = tuple(str(getattr(record, column) or "") for column in TASK_KEY)
+        collisions, km = self.driven.get(cell, (0, 0.0))
+        self.driven[cell] = (
+            collisions + sum(record.infractions.get(c, 0) for c in COLLISIONS),
+            km + record.distance_driven_m / 1000.0,
+        )
 
     def stats(self) -> dict[str, float]:
         if not self.valid + self.invalid:
@@ -170,9 +182,8 @@ class RunningSummary:
         stats = {"eval/invalid": float(self.invalid)}
         for key in self.RATE_KEYS:
             stats[f"eval/{key}"] = self.sums[key] / self.valid if self.valid else nan
-        stats["eval/collisions_per_km"] = (
-            self.collisions / self.km if self.km > 0 else nan
-        )
+        rates = [n / km if km > 0 else nan for n, km in self.driven.values()]
+        stats["eval/collisions_per_km"] = sum(rates) / len(rates) if rates else nan
         return stats
 
 
@@ -260,7 +271,6 @@ def episode_scores(
     return scored
 
 
-TASK_KEY = ("suite", "family", "profile", "variant")
 LOWER_IS_BETTER = frozenset(
     {"collision", "timeout", "off_road", "out_of_bounds", *PER_KM}
 )
@@ -291,15 +301,26 @@ def _scored_tasks(episodes: pd.DataFrame, task_key: Sequence[str]) -> pd.DataFra
     return scored
 
 
+def _cells(scored: pd.DataFrame) -> pd.Series:
+    """Each episode's cell within its task, however coarse the table's tasks are."""
+    keys = [scored[c].fillna("").astype(str) for c in TASK_KEY if c in scored]
+    return reduce(lambda left, right: left + "/" + right, keys, scored["task"])
+
+
 def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.DataFrame:
     """Metric values per group, seed and task; a task joins the ``task_key`` columns."""
     scored = _scored_tasks(episodes, task_key)
     grouped = scored.groupby(["group", "seed", "task"])
     runs = grouped[list(RATES)].mean()
-    km = grouped["distance_driven_m"].sum() / 1000.0
+    scored["cell"] = _cells(scored)
+    cells = scored.groupby(["group", "seed", "task", "cell"])
+    km = cells["distance_driven_m"].sum() / 1000.0
+    levels = ["group", "seed", "task"]
+    undefined = (km <= 0).groupby(level=levels).any()
     for name, columns in PER_KM.items():
-        collisions = grouped[[f"infraction/{c}" for c in columns]].sum().sum(axis=1)
-        runs[name] = (collisions / km).where(km > 0)
+        collisions = cells[[f"infraction/{c}" for c in columns]].sum().sum(axis=1)
+        ratio = (collisions / km).groupby(level=levels).mean()
+        runs[name] = ratio.where(~undefined)
     return runs.reset_index()
 
 
@@ -320,10 +341,7 @@ def single_run_episodes(
             continue
         scored = _scored_tasks(rows, task_key)
         # Resampled within these, however coarse the table's tasks are.
-        keys = [scored[c].fillna("").astype(str) for c in TASK_KEY if c in scored]
-        scored["stratum"] = reduce(
-            lambda left, right: left + "/" + right, keys, scored["task"]
-        )
+        scored["stratum"] = _cells(scored)
         found[group] = scored
     return found
 
@@ -353,7 +371,10 @@ def _over_episodes(
             for name in sorted(set(stratum_of[in_task]))
             for chosen in [in_task & (stratum_of == name)]
         ]
-        tasks.append(Task(weight, strata))
+        if metric in PER_KM:  # a mean of the cells' ratios, as in `per_run`
+            tasks += [Task(weight / len(strata), [stratum]) for stratum in strata]
+        else:
+            tasks.append(Task(weight, strata))
     if metric in BINARY:
         estimate = rate_interval(tasks)
     else:
@@ -384,8 +405,8 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
 
     ``aggregate`` is ``"iqm"`` (default) or ``"mean"``; the interval is the 95%
     percentile interval of the aggregate over ``reps`` stratified bootstrap
-    draws from a generator seeded with ``seed``. NaN anywhere gives NaN
-    statistics.
+    draws from a generator seeded with ``seed``. One seed gets no std and no
+    interval. NaN anywhere gives NaN statistics.
     """
     function = AGGREGATES[aggregate]
     how = {"uncertainty": OVER_SEEDS, "interval": "bootstrap"}
@@ -395,15 +416,19 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
         return none | how
     per_seed = matrix.mean(axis=1)
     point = low = high = float("nan")
+    several = len(per_seed) > 1
+    if not several:
+        how["interval"] = "none"
     if not np.isnan(matrix).any():
-        rng = np.random.default_rng(seed)
-        draws = np.concatenate([function(d) for d in _resample(matrix, reps, rng)])
         point = float(function(matrix))
-        low, high = _percentile_interval(draws)
+        if several:
+            rng = np.random.default_rng(seed)
+            draws = np.concatenate([function(d) for d in _resample(matrix, reps, rng)])
+            low, high = _percentile_interval(draws)
     return {
         "seeds": len(per_seed),
         "mean": per_seed.mean(),
-        "std": per_seed.std(ddof=1) if len(per_seed) > 1 else 0.0,
+        "std": per_seed.std(ddof=1) if several else float("nan"),
         "iqm": point,
         "ci_low": low,
         "ci_high": high,
@@ -692,14 +717,31 @@ def probability_of_improvement(
     scores are negated first, so the result always reads as "``a`` is better".
     """
     return improvement_from_runs(
-        per_run(episodes, task_key), a, b, metric, reps=reps, seed=seed
+        per_run(episodes, task_key),
+        a,
+        b,
+        metric,
+        single=single_run_episodes(episodes, task_key),
+        reps=reps,
+        seed=seed,
     )
 
 
 def improvement_from_runs(
-    runs: pd.DataFrame, a: str, b: str, metric: str, *, reps: int, seed: int
+    runs: pd.DataFrame,
+    a: str,
+    b: str,
+    metric: str,
+    *,
+    single: Collection[str] = (),
+    reps: int,
+    seed: int,
 ) -> tuple[float, float, float]:
-    """``probability_of_improvement`` on a precomputed ``per_run`` table."""
+    """``probability_of_improvement`` on a precomputed ``per_run`` table.
+
+    No interval if either group is one seed of a learner, or neither has seeds
+    to resample. ``single`` names the groups that are one rule-based run.
+    """
     sign = 1.0 if higher_is_better(metric) else -1.0
     pair = [runs[runs["group"] == group] for group in (a, b)]
     for group, group_runs in zip((a, b), pair, strict=True):
@@ -716,5 +758,9 @@ def improvement_from_runs(
     x, y = (sign * _matrix(group_runs, metric) for group_runs in pair)
     if np.isnan(x).any() or np.isnan(y).any():
         return float("nan"), float("nan"), float("nan")
+    lone = [len(x) < 2, len(y) < 2]
+    learner = [group not in single for group in (a, b)]
+    if all(lone) or (lone[0] and learner[0]) or (lone[1] and learner[1]):
+        return float(_improvement(x, y)), float("nan"), float("nan")
     low, high = _improvement_interval(x, y, reps=reps, seed=seed)
     return float(_improvement(x, y)), low, high

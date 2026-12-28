@@ -118,11 +118,15 @@ def interval(
     bare=False,
     stacked=False,
 ):
-    """``point [low, high]``; ``stacked`` puts the interval on a second line."""
-    if any(isinstance(x, float) and math.isnan(x) for x in (point, low, high)):
+    """``point [low, high]``, or the point alone if no interval could be
+    computed; ``stacked`` puts the interval on a second line."""
+    if math.isnan(point):
         return "[dim]n/a[/dim]"
-    inner = ", ".join(value(metric, x, bare=bare) for x in (low, high))
     joint = "\n" if stacked else " "
+    if math.isnan(low) or math.isnan(high):
+        shown = value(metric, point, signed=signed, bare=bare)
+        return f"{shown}{joint}[dim](no interval)[/dim]"
+    inner = ", ".join(value(metric, x, bare=bare) for x in (low, high))
     return (
         f"{value(metric, point, signed=signed, bare=bare)}{joint}[dim][{inner}][/dim]"
     )
