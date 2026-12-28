@@ -8,7 +8,7 @@ A Python lab for training and evaluating driving policies in [CarlaBEV](https://
 
 ## Install
 
-Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile pins CarlaBEV to a Git revision with Town01 traffic lights. Run commands from the repository root, where `assets/scenes/` is.
+Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). The lockfile pins CarlaBEV to a Git revision of [carlabev-env](https://github.com/danielmtzbarba/carlabev-env) with Town01 traffic lights. Run commands from the repository root, where `assets/scenes/` is.
 
 ```bash
 uv sync --locked
@@ -26,6 +26,9 @@ Each file in `configs/studies/` has a `base` run specification and a set of expe
 | `navigation_difficulty` | Traffic difficulty settings. |
 | `navigation_medium_*` | Observations at medium difficulty: field of view anchors, semantic channels, temporal fusion. |
 | `action_trainer_ablation` | Action spaces crossed with PPO trainer settings, on tuning seeds and the scene library's tuning split (see [Action spaces and seeds](#action-spaces-and-seeds)). |
+| `off_policy_baselines` | DQN, SAC-Discrete and SAC on the navigation library (see [Off-policy learners](#off-policy-learners)). |
+| `baseline_tuning` | Hyperparameter search for PPO and the off-policy learners on tuning seeds and the tuning split (see [Hyperparameter tuning](#hyperparameter-tuning)). |
+| `bc_baseline` | Behaviour cloning of the rule-based expert, with proof-of-concept placeholders (see [Behaviour cloning](#behaviour-cloning)). |
 
 ```bash
 uv run --locked drl config list
@@ -45,7 +48,7 @@ uv run --locked drl report tables --runs runs --name eval
 
 - `--set KEY=VALUE` changes any field of the run specification, for example `--set algorithm.params.learning_rate=1e-4`. It needs `--name`, which is added to the run folder.
 - `algorithm.params.total_timesteps` must be a multiple of the steps a learner advances by between budget checks (PPO: `num_envs × num_steps`, 14 × 256 = 3,584 by default; off-policy learners: `num_envs`), so every learner given the same budget trains for exactly that many steps. `drl train` refuses other values and names the nearest valid ones. The default, 4,999,680 = 1,395 × 3,584, is valid with 1, 2, 7 or 14 environments.
-- On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
+- On CPU a resumed run reproduces an uninterrupted one exactly; on a GPU this needs `--deterministic`, and `drl validate` checks it there. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
 - `--resume` continues a run from its last checkpoint, or from step 0 if it has none yet:
   - it keeps the run's settings, `--deterministic` and evaluation options, and refuses other values (`--set` included); `--eval-envs` may change, and the number of training envs stays the run's;
   - a finished run is left as it is, with exit status 0, so a job array can be resubmitted whole. `drl eval --name NAME` evaluates it again, into another file.
@@ -185,6 +188,8 @@ Verification checks for stored traffic lights and reports route overlap across s
 
 For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combine shards with `drl scene merge --out libs/navigation_v2.db --inputs 'libs/shard_*.db'`. Library-backed studies use `name: library` protocols with `env.scene_library.enabled: true`, `read_only: true`, and `require_hit: true`.
 
+Of the commands listed by `drl --help`, `report curves` and `bench throughput` are not implemented yet.
+
 ## Layout and outputs
 
 `src/carlabev_lab/` is layered, and `tests/lab/test_architecture.py` enforces the imports between layers.
@@ -194,7 +199,8 @@ For multi-node/Slurm builds, pass `--shards N --shard-index I` per job and combi
 | `core` | Interfaces and records |
 | `config` | Study loading and validation |
 | `envs` | Environment factory, reset protocols; the only package that imports CarlaBEV |
-| `models`, `algorithms`, `policies` | Networks, PPO, inference |
+| `models`, `algorithms`, `policies` | Networks; learners `ppo`, `dqn`, `sac`, `sac_discrete` and `bc`; inference |
+| `data`, `tuning` | Scene libraries and demonstration datasets; hyperparameter search |
 | `training`, `evaluation`, `metrics` | Runner and callbacks, fixed-list evaluation, aggregation |
 | `tracking`, `cli` | Run folders, seeds, logs; commands |
 
