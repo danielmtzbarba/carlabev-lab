@@ -31,6 +31,11 @@ class RunDirectory:
     def episodes(self) -> Path:
         return self.root / "episodes"
 
+    @property
+    def finished(self) -> bool:
+        """`final.pt` is the last file a run writes, after its final evaluation."""
+        return (self.checkpoints / "final.pt").is_file()
+
     def create(self, spec: RunSpec, seed: int, *, repo: Path, **settings) -> None:
         """Refuses to reuse a directory, so a run is never overwritten."""
         self.root.mkdir(parents=True, exist_ok=False)

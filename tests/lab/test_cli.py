@@ -38,6 +38,7 @@ def test_train_resume_eval_and_report(monkeypatch, tmp_path):
     train_rows = JsonLinesTable(run / "episodes" / "train.jsonl").rows()
     assert train_rows and "terminated" in train_rows[0] and "truncated" in train_rows[0]
 
+    (run / "checkpoints" / "final.pt").unlink()  # killed in its final evaluation
     train.main(experiment + size + runs + ["--resume"])
     evaluate.main(
         [str(run), "--episodes", "2", "--num-envs", "1", "--device", "cpu"]

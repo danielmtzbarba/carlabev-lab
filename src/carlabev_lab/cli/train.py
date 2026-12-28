@@ -247,6 +247,14 @@ def main(argv: list[str]) -> None:
     checkpoint_every = checkpoint_interval(
         args.checkpoint_every, saved, algorithm_class
     )
+    if args.resume and run.finished:
+        # Resubmitting a job array must not evaluate a finished run again: that
+        # would replace its result, on the eval split for claim runs.
+        print(
+            f"{run.root} has already finished: nothing to do "
+            "(drl eval --name NAME evaluates it again, into another file)"
+        )
+        return
     data, learned_from = training_dataset(args, spec, algorithm_class, saved)
     if not args.resume:
         check_budget(algorithm_class, params, num_envs)
