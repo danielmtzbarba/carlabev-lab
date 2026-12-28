@@ -7,6 +7,9 @@ from pydantic import BaseModel
 
 from carlabev_lab.core.policy import Policy
 
+FROM_ENVS, FROM_DATASET = "envs", "dataset"
+"""What a learner learns from: driving in training envs, or recorded data."""
+
 REPLAY_STATE_KEY = "replay"
 """Snapshot entry holding a learner's replay memory. Only resuming needs it, so
 the final checkpoint of a run is saved without it."""
@@ -32,8 +35,14 @@ class Algorithm(Protocol):
     Params: ClassVar[type[BaseModel]]
     action_spaces: ClassVar[tuple[str, ...]]
     """Final action spaces the learner supports: "discrete", "continuous"."""
+    learns_from: ClassVar[str]
+    """`FROM_ENVS` or `FROM_DATASET`; `drl train` builds training envs only for
+    the former."""
     checkpoint_every: ClassVar[int]
-    """Default environment steps between resumable checkpoints."""
+    """Default steps between resumable checkpoints."""
+    eval_every: ClassVar[int]
+    """Default steps between evaluations (`drl train --eval-every`). Both count
+    in the learner's own steps: environment or gradient steps."""
     global_step: int
 
     def __init__(self, params: BaseModel, context: TrainContext) -> None: ...

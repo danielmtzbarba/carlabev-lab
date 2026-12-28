@@ -41,13 +41,20 @@ def evaluate_to_file(
     step: int,
     run_id: str,
     quiet: bool = False,
+    autopilot_info: bool = False,
     on_record: Callable[[EpisodeRecord, int, int], None] | None = None,
 ) -> list[EpisodeRecord]:
     """Envs are built per evaluation and closed after it, to keep memory low."""
     schedule = episode_list(spec.eval.protocols, count=episodes)
     total = len(schedule)
     num_envs = min(num_envs, total)
-    envs = build_vector_env(spec.env, num_envs=num_envs, seed=seed, evaluation=True)
+    envs = build_vector_env(
+        spec.env,
+        num_envs=num_envs,
+        seed=seed,
+        evaluation=True,
+        autopilot_info=autopilot_info,
+    )
     records: list[EpisodeRecord] = []
     with closing(envs):
         for idx, record in enumerate(

@@ -48,6 +48,7 @@ uv run --locked drl report tables --runs runs --name eval
 - On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - An episode count smaller than a library split is spread evenly over its profiles (use a multiple of their number for equal weights); each episode is the one the full evaluation plays.
+- `drl eval policy STUDY EXPERIMENT --policy autopilot` evaluates a policy that has no checkpoint (see [Rule-based baseline](#rule-based-baseline)).
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
 - `drl report aggregate` writes, per group (`study/experiment`) and metric, the mean ± std across seeds and the interquartile mean (IQM) with a 95% stratified bootstrap interval to `results/summary.csv`. `--task-key` sets the strata (default `suite,family,profile,variant`), `--metrics` selects metrics, `--reps` and `--seed` set the bootstrap. `--compare A B` adds the probability that A is better than B on every selected metric (`results/summary_compare.csv`); for metrics where lower is better it is computed on negated scores, so it always reads "A is better". Both groups must have results on the same strata.
 - `drl report tables` writes one row per family and trigger mode with an unweighted family mean (`results/tables/families.csv`) and, for families evaluated in both trigger modes, reactive minus non-reactive differences paired by training seed with a 95% interval (`results/tables/variants.csv`). A group that cannot be paired is skipped with a warning.
@@ -55,6 +56,93 @@ uv run --locked drl report tables --runs runs --name eval
 - Episodes whose route has no length are kept in the episode file with `invalid_reason` set, left out of every metric, and counted (`invalid_episodes`). `drl scene verify` and `freeze` reject such scenes.
 
 `infra/slurm/train_array.sh` submits experiments and seeds as a job array.
+
+## Rule-based baseline
+
+The simulator's autopilot reads simulator state, so it is a reference, not an upper bound on what a learned policy can reach.
+
+```bash
+uv run --locked drl eval policy off_policy_baselines dqn --policy autopilot   # 30 actions
+uv run --locked drl eval policy off_policy_baselines sac --policy autopilot   # 2D continuous
+uv run --locked drl eval policy navigation exp_1 --policy autopilot --suite high_risk/exp_1 --name high_risk
+```
+
+- The experiment supplies the scenes, observations and action space; no model is loaded.
+- The autopilot runs in each of the simulator's action profiles and, converted exactly, on `Continuous2D`. Other action wrappers, such as `DiscreteSubset`, are refused because the simulator does not know those action spaces.
+- Results go to `runs/<study>/<experiment>-autopilot/seed_<seed>/episodes/<name>.parquet` in the format of `drl eval`. The seed is the first of the study's namespace and only names the run. Evaluating again with another `--name` adds a file to the same run.
+- A rule-based run has no training seeds, so `drl report aggregate` and `drl report tables` give it the mean with a 95% interval over episodes, and their `uncertainty` column says `episodes` (`seeds` for everything else):
+  - rates (success, collision, ...) get Wilson intervals, which are not empty when every episode has the same outcome;
+  - reactive minus non-reactive differences of rates get Newcombe intervals, unpaired;
+  - Driving Score, route completion and collisions per km get a bootstrap of episodes within profile and variant, and no interval when nothing varies;
+  - `--compare` has no such treatment: against a single rule-based run its interval reflects only the other group's seeds.
+- `--suite`, `--library`, `--episodes`, `--num-envs`, `--vector`, `--format` and `--quiet` work as for `drl eval`.
+
+## Demonstrations
+
+```bash
+uv run --locked drl data record off_policy_baselines dqn --out datasets/demo --episodes 200
+```
+
+`drl data record` lets the autopilot drive an experiment's training scenes and stores what it saw and did. Only the library's `train` split is played; the tuning and eval splits are never reset.
+
+- Without `--episodes`, every scene of the given library's train split is played once. Fewer are spread evenly over its profiles. The experiment's `vary` and `profiles` apply; without `vary`, more episodes than scenes are refused, as they would be exact copies.
+- The autopilot's failed episodes are kept, with their outcome.
+- Rerunning the same command resumes, also after a kill: only missing shards are played. A second process on the same folder is refused. The files depend neither on `--num-envs` nor on `--vector`.
+- A folder never mixes two recordings: another library, configuration, episode count, lab commit or simulator source is refused. The simulator's source is hashed, so an edited editable install is noticed. Change any of them and record into a new folder.
+- `preliminary: true` in the manifest marks a dataset from a library that is not frozen or a simulator whose commit is unknown.
+
+| File | Contents |
+| --- | --- |
+| `manifest.json` | `settings` that define the dataset, and `progress` |
+| `provenance.json` | Versions and machine of the first recording process |
+| `shards/NNNNN/steps.npz` | Per decision: newest frame (encoded as in the replay), `episode`, `step`, `executed_action`, `expert_action`, `beta`, `expert_action_continuous`, `expert_constraint` |
+| `shards/NNNNN/episodes.parquet` | One row per episode, in the format of `drl eval` |
+
+### Statistics
+
+```bash
+uv run --locked drl eval policy baseline_tuning dqn --policy autopilot   # optional reference
+uv run --locked drl data stats datasets/demo --out results/demo \
+    --reference runs/baseline_tuning/dqn-autopilot/seed_10000/episodes/eval.parquet
+```
+
+`drl data stats` reads a dataset without its frames and shows what follows. It also reads a recording in progress, with a warning: shards follow the library's order, so part of a recording holds only its first profiles and is not compared with `--reference`.
+
+- episodes, decisions, hours and expert success (Wilson interval) per profile and variant;
+- each autopilot constraint's share of decisions, and the share in which the expert's action also applies the brake (an active constraint often only limits the throttle);
+- the action histogram, with the share of the most common action (what always playing it would score);
+- both shares over all and over successful episodes only, as training may use either;
+- with `--reference`, expert success minus its success in that evaluation, as means over profiles with a Newcombe interval.
+
+`--out` writes `coverage.csv`, `constraints.csv`, `actions.csv` and `summary.json`.
+
+`vehicle_weighted` observations are refused, as they are not binary. Observations are rebuilt exactly with `core.frames.FrameCodec` and `stack_rows`.
+
+## Behaviour cloning
+
+The `bc` learner fits PPO's actor-critic to the expert's actions in a demonstration dataset, by cross-entropy. Its checkpoints are PPO checkpoints to `load_policy` and `drl eval`.
+
+- It learns from the **successful** episodes only (route completed with no infraction). All episodes stay recorded.
+- It is for discrete action spaces and trains the encoder and actor. The critic keeps its initial weights.
+- `total_timesteps` counts gradient steps, not environment steps, and has no default. Batches are drawn uniformly over decisions, with replacement; classes are not reweighted.
+- A seed sets the initial weights and the batches. On a CPU with the same number of threads, the same seed and dataset give identical weights, and a resumed learner matches an uninterrupted one. Resuming on another dataset is refused.
+- Judge its accuracy against `diagnostics/majority_accuracy`, what always playing the most common action scores.
+
+```bash
+uv run --locked drl data record bc_baseline pilot --out datasets/pilot
+uv run --locked drl train bc_baseline pilot --seed 10000 --dataset datasets/pilot
+uv run --locked drl train bc_baseline pilot --seed 10000 --resume
+uv run --locked drl eval runs/bc_baseline/pilot/seed_10000 --episodes 52 --name check
+```
+
+- `bc_baseline` holds proof-of-concept placeholders: neither the dataset nor `total_timesteps` is fixed. Use `pilot` (tuning seeds, tuning split) for proofs of concept and to choose them. `bc` (training seeds) is evaluated on the eval split: it trains the same number of steps, its final checkpoint is the one reported, and nothing is chosen on it.
+- `drl train` builds no training envs for `bc`, so `--num-envs` has no effect. Evaluation is the same as for the other learners. PPO, DQN, SAC and SAC-Discrete refuse `--dataset`.
+- A dataset is refused, before the run is created, if its observations, actions, simulator settings or wrappers differ from the experiment's (reward, episode length, display and metric settings may differ), if it is unfinished, or if it holds a scene of a tuning or eval split the experiment is evaluated on.
+- `--dataset-episodes N` learns from N successful episodes spread over the profiles. Smaller sets are nested in larger ones, for choosing the dataset's size.
+- `config.yaml` records the dataset's path, hashes, counts and simulator. `--resume` needs the same demonstrations: give `--dataset` again only if the folder moved.
+- `--eval-every` and `--checkpoint-every` count gradient steps here, 10,000 each by default.
+- `drl tune` does not support `bc`.
+- On Slurm, add `DATASET=DIR` to `infra/slurm/train_array.sh`.
 
 ## Metrics
 

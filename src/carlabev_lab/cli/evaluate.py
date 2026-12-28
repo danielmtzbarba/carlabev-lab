@@ -15,10 +15,16 @@ from carlabev_lab.cli.style import progress as _make_progress
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.scenes import default_manifest_path
 from carlabev_lab.config.spec import ProtocolRef, RunSpec
+from carlabev_lab.core.policy import Policy
 from carlabev_lab.core.records import EpisodeRecord
+from carlabev_lab.envs.actions import autopilot_conversion
+from carlabev_lab.envs.factory import env_config
 from carlabev_lab.evaluation.episodes import episode_list
 from carlabev_lab.metrics.aggregate import RunningSummary, summarize_eval_records
+from carlabev_lab.policies.autopilot import POLICY_ID, AutopilotPolicy
 from carlabev_lab.policies.checkpoint import load_policy
+from carlabev_lab.tracking.run import RunDirectory
+from carlabev_lab.tracking.seeding import SEED_NAMESPACES
 
 
 def _apply_library_override(spec: RunSpec, library_path: Path) -> RunSpec:
@@ -81,10 +87,8 @@ def _render_summary(
     console.print(f"  [dim]Saved {len(records)} episodes -> {output_path}[/dim]\n")
 
 
-def parse(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="drl eval")
-    parser.add_argument("run", type=Path, help="run folder, e.g. runs/s/exp_1/seed_0")
-    parser.add_argument("--checkpoint", default="final.pt")
+def _evaluation_arguments(parser: argparse.ArgumentParser) -> None:
+    """The options `drl eval` and `drl eval policy` share."""
     parser.add_argument("--episodes", type=int, help="default: from the study")
     parser.add_argument("--num-envs", type=int, default=4)
     parser.add_argument(
@@ -99,8 +103,6 @@ def parse(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="override scene-library .db path (and matching manifest) for eval",
     )
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--stochastic", action="store_true")
     parser.add_argument(
         "--suite",
         metavar="STUDY/EXPERIMENT",
@@ -119,13 +121,30 @@ def parse(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="suppress Rich progress and summary table",
     )
+
+
+def parse(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="drl eval")
+    parser.add_argument("run", type=Path, help="run folder, e.g. runs/s/exp_1/seed_0")
+    parser.add_argument("--checkpoint", default="final.pt")
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--stochastic", action="store_true")
+    _evaluation_arguments(parser)
     return parser.parse_args(argv)
 
 
-def main(argv: list[str]) -> None:
-    args = parse(argv)
-    saved = yaml.safe_load((args.run / "config.yaml").read_text())
-    spec = RunSpec.model_validate(saved["spec"])
+def parse_policy(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="drl eval policy")
+    parser.add_argument("study", help="whose scenes, observations and actions to use")
+    parser.add_argument("experiment")
+    parser.add_argument("--policy", choices=(POLICY_ID,), required=True)
+    parser.add_argument("--runs", type=Path, default=Path("runs"))
+    _evaluation_arguments(parser)
+    return parser.parse_args(argv)
+
+
+def _with_overrides(spec: RunSpec, args: argparse.Namespace) -> RunSpec:
+    """The specification to evaluate, after --suite, --library and --vector."""
     if args.suite:
         study, experiment = args.suite.split("/")
         other = load_studies(args.studies)[study][experiment]
@@ -142,6 +161,13 @@ def main(argv: list[str]) -> None:
         spec = spec.model_copy(
             update={"env": spec.env.model_copy(update={"vector": args.vector})}
         )
+    return spec
+
+
+def main(argv: list[str]) -> None:
+    args = parse(argv)
+    saved = yaml.safe_load((args.run / "config.yaml").read_text())
+    spec = _with_overrides(RunSpec.model_validate(saved["spec"]), args)
 
     device = pick_device(args.device)
     deterministic = spec.eval.policy_mode == "deterministic" and not args.stochastic
@@ -151,11 +177,95 @@ def main(argv: list[str]) -> None:
         deterministic=deterministic,
     )
 
+    mode_label = "deterministic" if deterministic else "stochastic"
+    _evaluate_and_report(
+        args,
+        spec,
+        policy,
+        run=args.run,
+        run_id=f"{spec.study_id}/{spec.experiment}/seed_{saved['seed']}",
+        seed=saved["seed"],
+        step=step,
+        who=(
+            f"[bold]Checkpoint:[/bold] {args.checkpoint} (step {step:,})  "
+            f"[bold]Policy:[/bold] {mode_label}"
+        ),
+        where=f"  [bold]Device:[/bold] {device}",
+    )
+
+
+def policy(argv: list[str]) -> None:
+    """Evaluate the autopilot on an experiment's scenes, in its action space.
+
+    The results are a run of their own, ``<experiment>-<policy>``, in the
+    format `drl eval` writes, so the reports pick them up like a learner's.
+    """
+    args = parse_policy(argv)
+    try:
+        study = load_studies(args.studies)[args.study]
+        base = study[args.experiment]
+    except KeyError:
+        raise SystemExit(f"Unknown experiment {args.study}/{args.experiment}") from None
+    try:
+        convert = autopilot_conversion(base.env)
+    except ValueError as error:
+        raise SystemExit(f"{args.study}/{args.experiment}: {error}") from None
+
+    # The policy is not seeded: the first seed of the study's namespace only
+    # names the run and keeps it apart from the other namespace's.
+    seed = SEED_NAMESPACES[base.seed_namespace].start
+    own = base.model_copy(update={"experiment": f"{base.experiment}-{args.policy}"})
+    spec = _with_overrides(own, args)
+    run = RunDirectory.for_run(args.runs, own, seed)
+    settings = {
+        "policy": args.policy,
+        "autopilot": env_config(own.env).autopilot.model_dump(mode="json"),
+    }
+    _open_policy_run(run, own, seed, settings)
+    _evaluate_and_report(
+        args,
+        spec,
+        AutopilotPolicy(convert),
+        run=run.root,
+        run_id=f"{own.study_id}/{own.experiment}/seed_{seed}",
+        seed=seed,
+        step=0,
+        who=f"[bold]Policy:[/bold] {args.policy} (rule-based, no checkpoint)",
+        autopilot_info=True,
+    )
+
+
+def _open_policy_run(run: RunDirectory, spec: RunSpec, seed: int, settings: dict):
+    """Create the policy's run, or reuse it to add another evaluation to it."""
+    if not run.root.exists():
+        run.create(spec, seed, repo=Path.cwd(), **settings)
+        return
+    saved = yaml.safe_load(run.config.read_text()) if run.config.is_file() else {}
+    same = all(saved.get(key) == value for key, value in settings.items())
+    if not same or RunSpec.model_validate(saved["spec"]) != spec:
+        raise SystemExit(
+            f"{run.root} holds another run (different policy, settings or "
+            "experiment): move it or pass --runs"
+        )
+
+
+def _evaluate_and_report(
+    args: argparse.Namespace,
+    spec: RunSpec,
+    policy: Policy,
+    *,
+    run: Path,
+    run_id: str,
+    seed: int,
+    step: int,
+    who: str,
+    where: str = "",
+    autopilot_info: bool = False,
+) -> None:
     episode_count = default_eval_count(spec, args.episodes)
     schedule_len = len(episode_list(spec.eval.protocols, count=episode_count))
     num_envs = min(args.num_envs, schedule_len)
-    output_path = args.run / "episodes" / f"{args.name}.{args.format}"
-    run_id = f"{spec.study_id}/{spec.experiment}/seed_{saved['seed']}"
+    output_path = run / "episodes" / f"{args.name}.{args.format}"
 
     if args.quiet:
         evaluate_to_file(
@@ -164,24 +274,22 @@ def main(argv: list[str]) -> None:
             output_path,
             episodes=episode_count,
             num_envs=num_envs,
-            seed=saved["seed"],
+            seed=seed,
             step=step,
             run_id=run_id,
             quiet=True,
+            autopilot_info=autopilot_info,
         )
         return
 
     console = Console()
-    mode_label = "deterministic" if deterministic else "stochastic"
     suite_label = args.suite or ", ".join(p.name for p in spec.eval.protocols)
     console.print(
         Panel(
-            f"[bold]Run:[/bold] {args.run}\n"
-            f"[bold]Checkpoint:[/bold] {args.checkpoint} (step {step:,})  "
-            f"[bold]Policy:[/bold] {mode_label}\n"
+            f"[bold]Run:[/bold] {run}\n"
+            f"{who}\n"
             f"[bold]Eval:[/bold] {suite_label} ({schedule_len} episodes)  "
-            f"[bold]Envs:[/bold] {num_envs} ({spec.env.vector})  "
-            f"[bold]Device:[/bold] {device}",
+            f"[bold]Envs:[/bold] {num_envs} ({spec.env.vector}){where}",
             title="[bold cyan]CarlaBEV Evaluation[/bold cyan]",
             border_style="cyan",
             expand=False,
@@ -216,10 +324,11 @@ def main(argv: list[str]) -> None:
             output_path,
             episodes=episode_count,
             num_envs=num_envs,
-            seed=saved["seed"],
+            seed=seed,
             step=step,
             run_id=run_id,
             quiet=True,
+            autopilot_info=autopilot_info,
             on_record=on_record,
         )
     elapsed_s = time.perf_counter() - started

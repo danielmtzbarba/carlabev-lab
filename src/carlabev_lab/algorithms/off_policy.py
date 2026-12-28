@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict
 
 from carlabev_lab.algorithms.replay import ReplayBuffer
 from carlabev_lab.algorithms.rollout import EpisodeTracker
-from carlabev_lab.core.algorithm import REPLAY_STATE_KEY, TrainContext
+from carlabev_lab.core.algorithm import FROM_ENVS, REPLAY_STATE_KEY, TrainContext
 from carlabev_lab.core.policy import Policy
 
 
@@ -82,6 +82,8 @@ class OffPolicy(ABC):
     """Base of the off-policy learners. See the module docstring."""
 
     Params = OffPolicyParams
+    learns_from = FROM_ENVS
+    eval_every = 1_000_000
     checkpoint_every = 250_000
     """A checkpoint carries the replay (about 6.7 GiB full at 500k frames of
     7 x 128 x 128 masks, about 7 s to save): less often than PPO's."""

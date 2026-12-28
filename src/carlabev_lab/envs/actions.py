@@ -10,6 +10,9 @@ Both wrappers check the simulator's configured action profile when they are
 built, so a study cannot pair them with the wrong base profile.
 """
 
+import importlib
+from collections.abc import Callable
+
 import gymnasium as gym
 import numpy as np
 from CarlaBEV.config.action_profiles import get_action_profile_spec
@@ -115,3 +118,55 @@ def final_action_space(env_spec) -> tuple[str, int]:
         elif ref.target.endswith(":Continuous2D"):
             kind, size = "continuous", 2
     return kind, size
+
+
+def to_continuous2d(actions: np.ndarray) -> np.ndarray:
+    """``(gas, steer, brake)`` as the `Continuous2D` action that plays it."""
+    gas, steer, brake = np.asarray(actions, dtype=np.float32).T
+    if ((gas > 0) & (brake > 0)).any():
+        raise ValueError("Continuous2D cannot play gas and brake at the same time")
+    return np.stack([steer, gas - brake], axis=-1)
+
+
+def autopilot_conversion(env_spec) -> Callable[[np.ndarray], np.ndarray] | None:
+    """What turns the simulator's autopilot actions into the study's action space.
+
+    The autopilot answers in the simulator's action profile, whichever it is,
+    so without action wrappers there is nothing to convert (None).
+    `Continuous2D` can play every one of its actions exactly. Any other action
+    wrapper is an error: the simulator does not know that action space, and
+    choosing substitute actions is the driver's job, not the lab's.
+    """
+    wrappers = []
+    for ref in env_spec.wrappers:
+        module, name = ref.target.split(":")
+        wrapper = getattr(importlib.import_module(module), name)
+        if isinstance(wrapper, type) and issubclass(wrapper, gym.ActionWrapper):
+            wrappers.append(wrapper)
+    if not wrappers:
+        return None
+    if wrappers == [Continuous2D]:
+        return to_continuous2d
+    names = ", ".join(wrapper.__name__ for wrapper in wrappers)
+    raise ValueError(
+        f"the autopilot cannot drive through {names}: it answers in the action "
+        f"profile {env_spec.action_profile_id!r}, which that wrapper changes. Use "
+        "an experiment on one of the simulator's action profiles or on Continuous2D"
+    )
+
+
+def played_controls(profile_id: str, actions: np.ndarray) -> np.ndarray:
+    """``(gas, steer, brake)`` of actions on a simulator profile or on `Continuous2D`."""
+    actions = np.asarray(actions)
+    if actions.ndim == 1:
+        return action_table(profile_id)[actions]
+    if actions.shape[1] == 2:
+        steer, acceleration = actions.T
+        gas, brake = np.maximum(acceleration, 0.0), np.maximum(-acceleration, 0.0)
+        return np.stack([gas, steer, brake], axis=-1)
+    return actions
+
+
+def action_table(profile_id: str) -> np.ndarray:
+    """The ``(gas, steer, brake)`` of each action of a discrete profile."""
+    return np.asarray(get_action_profile_spec(profile_id).discrete_actions, float)

@@ -24,7 +24,10 @@ class VideoSpec:
     episodes: Sequence[int] = field(default_factory=list)
 
 
-def env_config(spec: EnvSpec) -> EnvConfig:
+def env_config(spec: EnvSpec, *, autopilot_info: bool = False) -> EnvConfig:
+    """``autopilot_info`` adds the simulator's reference action to ``info``. It
+    is a property of who drives, not of an experiment, so it is not in the spec.
+    """
     optional = {
         name: getattr(spec, name)
         for name in ("physics_dt", "max_episode_duration_s")
@@ -60,11 +63,17 @@ def env_config(spec: EnvSpec) -> EnvConfig:
         scene_library_enabled=lib.enabled,
         scene_library_read_only=lib.read_only,
         scene_library_require_hit=lib.enabled and lib.require_hit,
+        autopilot_info=autopilot_info,
     )
 
 
 def run_config(
-    spec: EnvSpec, *, num_envs: int, seed: int, video: VideoSpec | None = None
+    spec: EnvSpec,
+    *,
+    num_envs: int,
+    seed: int,
+    video: VideoSpec | None = None,
+    autopilot_info: bool = False,
 ) -> RunConfig:
     recording = {}
     if video is not None:
@@ -74,7 +83,8 @@ def run_config(
             "video_name_prefix": video.name_prefix,
             "video_episode_indices": list(video.episodes) or None,
         }
-    return RunConfig(env=env_config(spec), num_envs=num_envs, seed=seed, **recording)
+    env = env_config(spec, autopilot_info=autopilot_info)
+    return RunConfig(env=env, num_envs=num_envs, seed=seed, **recording)
 
 
 def replay_frame_stack(spec: EnvSpec) -> int:
@@ -110,9 +120,12 @@ def build_vector_env(
     seed: int,
     evaluation: bool = False,
     video: VideoSpec | None = None,
+    autopilot_info: bool = False,
 ) -> gym.vector.VectorEnv:
     """Same per-env chain as `CarlaBEV.envs.make_env`, plus the lab wrappers."""
-    cfg = run_config(spec, num_envs=num_envs, seed=seed, video=video)
+    cfg = run_config(
+        spec, num_envs=num_envs, seed=seed, video=video, autopilot_info=autopilot_info
+    )
     wrappers = tuple(spec.wrappers)
     factories = [
         partial(_build_slot_env, slot, cfg, evaluation, wrappers)

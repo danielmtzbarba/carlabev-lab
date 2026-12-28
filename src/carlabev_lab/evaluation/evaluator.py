@@ -1,5 +1,5 @@
 from collections import Counter, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 import numpy as np
 
@@ -7,6 +7,9 @@ from carlabev_lab.core.policy import Policy
 from carlabev_lab.core.records import EpisodeRecord
 from carlabev_lab.core.vector_info import replace_slots
 from carlabev_lab.evaluation.episodes import Episode
+
+Observer = Callable[[Sequence[Episode | None], np.ndarray, dict, np.ndarray], None]
+"""``observer(playing, obs, info, actions)``: one call per vector step."""
 
 METRICS_SCHEMA_VERSION = 1
 SEED_KEYS = ("scene_seed", "route_seed", "traffic_seed", "variation_seed")
@@ -150,8 +153,15 @@ def evaluate(
     run_id: str,
     seed: int,
     checkpoint_step: int,
+    observer: Observer | None = None,
 ) -> Iterator[EpisodeRecord]:
-    """Play every listed episode exactly once, independent of the number of envs."""
+    """Play every listed episode exactly once, independent of the number of envs.
+
+    ``observer`` sees every decision before it is executed: the episode each
+    slot plays (None for an idle slot, whose data means nothing), what the
+    policy was given and what it chose. It must not modify them. An episode's
+    record is yielded after its last decision was observed.
+    """
     pending = deque(episodes)
     num_envs = envs.num_envs
     playing: list[Episode | None] = [None] * num_envs
@@ -179,7 +189,10 @@ def evaluate(
 
     refill(np.ones(num_envs, dtype=bool))
     while any(playing):
-        obs, _, terminated, truncated, info = envs.step(policy.act(obs, info))
+        actions = policy.act(obs, info)
+        if observer is not None:
+            observer(tuple(playing), obs, info, actions)
+        obs, _, terminated, truncated, info = envs.step(actions)
         done = np.asarray(terminated) | np.asarray(truncated)
         if not done.any():
             continue

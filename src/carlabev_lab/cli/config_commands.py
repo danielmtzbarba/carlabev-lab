@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 
 from carlabev_lab.algorithms import ALGORITHMS
+from carlabev_lab.core.algorithm import FROM_DATASET
 from carlabev_lab.config.loader import load_studies
 from carlabev_lab.config.spec import RunSpec
 from carlabev_lab.envs.actions import final_action_space
@@ -44,6 +45,11 @@ def check_tuning(spec: RunSpec, algorithm, num_envs: int = TUNING_CHECK_ENVS) ->
     """Fail if a tuning block could propose a configuration the learner would
     reject, optimise an unknown metric, or miss its budget."""
     tuning = spec.tuning
+    if algorithm.learns_from == FROM_DATASET:
+        raise ValueError(
+            f"drl tune does not support {spec.algorithm.name}, which learns from a "
+            "dataset: fix its settings with pilot runs on tuning seeds"
+        )
     objectives = tuning_objectives()
     if tuning.objective not in objectives:
         raise ValueError(

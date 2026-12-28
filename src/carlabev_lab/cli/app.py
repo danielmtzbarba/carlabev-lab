@@ -34,6 +34,11 @@ COMMANDS: dict[str, Command] = {
         2,
         "carlabev_lab.cli.evaluate:main",
     ),
+    "eval policy": Command(
+        "Evaluate a policy without a checkpoint (autopilot)",
+        2,
+        "carlabev_lab.cli.evaluate:policy",
+    ),
     "report aggregate": Command(
         "Statistics across seeds from episode files (own or external)",
         2,
@@ -57,8 +62,14 @@ COMMANDS: dict[str, Command] = {
     "scene freeze": Command(
         "Version and lock a scene library", 3, "carlabev_lab.cli.scene:freeze"
     ),
-    "data record": Command("Record rollouts and reference actions", 3),
-    "data stats": Command("Summarise a recorded dataset", 3),
+    "data record": Command(
+        "Record rollouts and reference actions",
+        3,
+        "carlabev_lab.cli.data:record",
+    ),
+    "data stats": Command(
+        "Summarise a recorded dataset", 3, "carlabev_lab.cli.data_stats:stats"
+    ),
     "tune run": Command(
         "Search hyperparameters on tuning seeds and scenes",
         3,

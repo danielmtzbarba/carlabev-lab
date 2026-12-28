@@ -22,6 +22,10 @@ Metric set:
 
 Invalid episodes (``invalid_reason`` set by the evaluator) are left out of every
 metric and counted.
+
+A group that is one run of a rule-based policy has no seeds to resample: its
+estimate is the mean and its interval is over episodes (`metrics.single_run`).
+Every table says which in its ``uncertainty`` and ``interval`` columns.
 """
 
 from collections.abc import Sequence
@@ -37,6 +41,7 @@ from carlabev_lab.metrics.driving_score import (
     InfractionTable,
     score_record,
 )
+from carlabev_lab.metrics.single_run import Task, bootstrap_interval, rate_interval
 
 TERMINATIONS = {
     "route_completed": "success",
@@ -53,6 +58,9 @@ RATES = (
     "driving_score",
     "comfortable",
 )
+# The rates that are 0 or 1 in each episode, so a share of episodes.
+BINARY = frozenset(RATES) - {"route_completion", "driving_score"}
+OVER_SEEDS, OVER_EPISODES = "seeds", "episodes"
 COLLISIONS = ("collision_pedestrian", "collision_vehicle", "collision_layout")
 PER_KM = {
     "collisions_per_km": COLLISIONS,
@@ -271,8 +279,8 @@ def higher_is_better(metric: str) -> bool:
     return metric not in LOWER_IS_BETTER
 
 
-def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.DataFrame:
-    """Metric values per group, seed and task; a task joins the ``task_key`` columns."""
+def _scored_tasks(episodes: pd.DataFrame, task_key: Sequence[str]) -> pd.DataFrame:
+    """Scores of the valid episodes, each labelled with its task."""
     missing = [column for column in task_key if column not in episodes.columns]
     if missing:
         raise ValueError(f"Episodes lack task key columns {missing}; evaluate again")
@@ -280,6 +288,12 @@ def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.Da
     keys = [scored[column].fillna("").astype(str) for column in task_key]
     # Joined column by column so an empty frame (every episode invalid) works.
     scored["task"] = reduce(lambda left, right: left + "/" + right, keys)
+    return scored
+
+
+def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.DataFrame:
+    """Metric values per group, seed and task; a task joins the ``task_key`` columns."""
+    scored = _scored_tasks(episodes, task_key)
     grouped = scored.groupby(["group", "seed", "task"])
     runs = grouped[list(RATES)].mean()
     km = grouped["distance_driven_m"].sum() / 1000.0
@@ -287,6 +301,73 @@ def per_run(episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY) -> pd.Da
         collisions = grouped[[f"infraction/{c}" for c in columns]].sum().sum(axis=1)
         runs[name] = (collisions / km).where(km > 0)
     return runs.reset_index()
+
+
+def single_run_episodes(
+    episodes: pd.DataFrame, task_key: Sequence[str] = TASK_KEY
+) -> dict[str, pd.DataFrame]:
+    """Scored episodes of each group that is one run of a rule-based policy.
+
+    Only such groups get intervals over episodes. A learner with one seed does
+    not: episodes cannot stand in for the training seeds it lacks.
+    """
+    if "policy_mode" not in episodes.columns:
+        return {}
+    valid = episodes[~invalid_mask(episodes)]
+    found = {}
+    for group, rows in valid.groupby("group"):
+        if rows["seed"].nunique() != 1 or set(rows["policy_mode"]) != {"rule_based"}:
+            continue
+        scored = _scored_tasks(rows, task_key)
+        # Resampled within these, however coarse the table's tasks are.
+        keys = [scored[c].fillna("").astype(str) for c in TASK_KEY if c in scored]
+        scored["stratum"] = reduce(
+            lambda left, right: left + "/" + right, keys, scored["task"]
+        )
+        found[group] = scored
+    return found
+
+
+def _over_episodes(
+    scored: pd.DataFrame,
+    metric: str,
+    weights: dict[str, float],
+    *,
+    reps: int,
+    seed: int,
+) -> dict:
+    """Statistics of a weighted combination of one run's tasks."""
+    if metric in PER_KM:
+        columns = [f"infraction/{name}" for name in PER_KM[metric]]
+        top = scored[columns].sum(axis=1).to_numpy(float)
+        bottom = scored["distance_driven_m"].to_numpy(float) / 1000.0
+    else:
+        top = scored[metric].to_numpy(float)
+        bottom = np.ones(len(scored))
+    task_of, stratum_of = scored["task"].to_numpy(), scored["stratum"].to_numpy()
+    tasks = []
+    for label, weight in weights.items():
+        in_task = task_of == label
+        strata = [
+            (top[chosen], bottom[chosen])
+            for name in sorted(set(stratum_of[in_task]))
+            for chosen in [in_task & (stratum_of == name)]
+        ]
+        tasks.append(Task(weight, strata))
+    if metric in BINARY:
+        estimate = rate_interval(tasks)
+    else:
+        estimate = bootstrap_interval(tasks, reps=reps, seed=seed)
+    return {
+        "seeds": 1,
+        "mean": estimate.point,
+        "std": float("nan"),
+        "iqm": float("nan"),
+        "ci_low": estimate.low,
+        "ci_high": estimate.high,
+        "uncertainty": OVER_EPISODES,
+        "interval": estimate.method,
+    }
 
 
 def _matrix(runs: pd.DataFrame, metric: str) -> np.ndarray:
@@ -307,9 +388,11 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
     statistics.
     """
     function = AGGREGATES[aggregate]
+    how = {"uncertainty": OVER_SEEDS, "interval": "bootstrap"}
     if matrix.shape[0] == 0:
         nan = float("nan")
-        return dict(seeds=0, mean=nan, std=nan, iqm=nan, ci_low=nan, ci_high=nan)
+        none = dict(seeds=0, mean=nan, std=nan, iqm=nan, ci_low=nan, ci_high=nan)
+        return none | how
     per_seed = matrix.mean(axis=1)
     point = low = high = float("nan")
     if not np.isnan(matrix).any():
@@ -324,6 +407,7 @@ def _stats(matrix: np.ndarray, *, reps: int, seed: int, aggregate: str = "iqm") 
         "iqm": point,
         "ci_low": low,
         "ci_high": high,
+        **how,
     }
 
 
@@ -346,11 +430,13 @@ def summarise(
     """Per group and metric: mean ± std over seeds, IQM with a stratified bootstrap CI.
 
     A metric that is undefined for some run (collisions per km with no distance
-    driven) gets NaN statistics instead of an interval.
+    driven) gets NaN statistics instead of an interval. A single rule-based run
+    gets its mean with an interval over episodes.
     """
     return summarise_runs(
         per_run(episodes, task_key),
         invalid=invalid_counts(episodes),
+        single=single_run_episodes(episodes, task_key),
         metric_names=metric_names,
         reps=reps,
         seed=seed,
@@ -366,6 +452,7 @@ def summarise_runs(
     runs: pd.DataFrame,
     *,
     invalid: pd.Series,
+    single: dict[str, pd.DataFrame] | None = None,
     metric_names: Sequence[str] = METRICS,
     reps: int = 2000,
     seed: int = 0,
@@ -373,14 +460,22 @@ def summarise_runs(
     """``summarise`` on a precomputed ``per_run`` table.
 
     ``invalid`` (from ``invalid_counts``) lists every group, so a group whose
-    episodes are all invalid still gets rows.
+    episodes are all invalid still gets rows. ``single`` comes from
+    ``single_run_episodes``.
     """
+    single = single or {}
     rows = []
     for group in sorted(invalid.index):
         group_runs = runs[runs["group"] == group]
         for metric in metric_names:
             if group_runs.empty:  # every episode of the group is invalid
                 stats = _stats(np.full((0, 1), np.nan), reps=reps, seed=seed)
+            elif group in single:
+                tasks = sorted(group_runs["task"].unique())
+                weights = dict.fromkeys(tasks, 1.0 / len(tasks))
+                stats = _over_episodes(
+                    single[group], metric, weights, reps=reps, seed=seed
+                )
             else:
                 stats = _stats(_matrix(group_runs, metric), reps=reps, seed=seed)
             rows.append(
@@ -413,12 +508,31 @@ def family_table(
     first ``by`` column (the family) the same: per seed, the rows of each family
     (e.g. its variants) are averaged first, then the families; its IQM is
     stratified over the families. A family with two variants therefore counts
-    as much as one with a single row.
+    as much as one with a single row. A single rule-based run gets intervals
+    over episodes, with the same weights.
     """
+    single = single_run_episodes(episodes, by)
     rows = []
     for group, runs in per_run(episodes, by).groupby("group"):
         tasks = sorted(runs["task"].unique())
         families = [task.split("/", 1)[0] for task in tasks]
+        if group in single:
+            share = {
+                task: 1.0 / (len(set(families)) * families.count(family))
+                for task, family in zip(tasks, families, strict=True)
+            }
+            wanted = [(task, {task: 1.0}) for task in tasks] + [(FAMILY_MEAN, share)]
+            for metric in metric_names:
+                for task, weights in wanted:
+                    stats = _over_episodes(
+                        single[group], metric, weights, reps=reps, seed=seed
+                    )
+                    rows.append(
+                        {"group": group, "task": task, "metric": metric}
+                        | stats
+                        | _versions(metric)
+                    )
+            continue
         for metric in metric_names:
             matrix = _matrix(runs, metric)
             for index, task in enumerate(tasks):
@@ -443,6 +557,25 @@ def family_table(
     return pd.DataFrame(rows)
 
 
+def _episode_difference(
+    scored: pd.DataFrame,
+    metric: str,
+    families: Sequence[str],
+    a: str,
+    b: str,
+    *,
+    reps: int,
+    seed: int,
+) -> dict:
+    """Variant ``a`` minus ``b`` of one run, averaged over ``families``."""
+    weights = {}
+    for family in families:
+        weights[f"{family}/{a}"] = 1.0 / len(families)
+        weights[f"{family}/{b}"] = -1.0 / len(families)
+    stats = _over_episodes(scored, metric, weights, reps=reps, seed=seed)
+    return stats | {"iqm": stats["mean"]}  # the table's `estimate`
+
+
 def variant_differences(
     episodes: pd.DataFrame,
     *,
@@ -456,8 +589,10 @@ def variant_differences(
 
     Every seed that has one variant of a family needs the other. The interval is
     a bootstrap over seeds of the mean difference. The mean row averages the
-    families' differences per seed.
+    families' differences per seed. A single rule-based run has no seeds to pair:
+    its two variants are two independent samples of episodes.
     """
+    single = single_run_episodes(episodes, ("family", "variant"))
     runs = per_run(episodes, ("family", "variant"))
     runs[["family", "variant"]] = runs["task"].str.split("/", n=1, expand=True)
     runs = runs[runs["variant"].isin([a, b])]
@@ -486,21 +621,28 @@ def variant_differences(
                         )
                 difference = (table[pair[0]] - table[pair[1]]).to_numpy()[:, None]
                 differences.append(difference)
+                if group in single:
+                    stats = _episode_difference(
+                        single[group], metric, [family], a, b, reps=reps, seed=seed
+                    )
+                else:
+                    stats = _stats(difference, reps=reps, seed=seed, aggregate="mean")
                 rows.append(
                     {"group": group, "family": family, "metric": metric}
-                    | _stats(
-                        difference,
-                        reps=reps,
-                        seed=seed,
-                        aggregate="mean",
-                    )
+                    | stats
                     | {"difference": f"{a} - {b}"}
                     | _versions(metric)
                 )
-            all_families = np.hstack(differences)
+            if group in single:
+                stats = _episode_difference(
+                    single[group], metric, families, a, b, reps=reps, seed=seed
+                )
+            else:
+                all_families = np.hstack(differences)
+                stats = _stats(all_families, reps=reps, seed=seed, aggregate="mean")
             rows.append(
                 {"group": group, "family": FAMILY_MEAN, "metric": metric}
-                | _stats(all_families, reps=reps, seed=seed, aggregate="mean")
+                | stats
                 | {"difference": f"{a} - {b}"}
                 | _versions(metric)
             )

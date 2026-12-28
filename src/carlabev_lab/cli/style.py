@@ -128,6 +128,23 @@ def interval(
     )
 
 
+def mean_interval(
+    metric: str,
+    row: Mapping,
+    *,
+    signed: bool = False,
+    bare: bool = False,
+    stacked: bool = False,
+) -> str:
+    """``mean [low, high]``, keeping the mean when no interval could be computed."""
+    point, low, high = row["mean"], row["ci_low"], row["ci_high"]
+    if math.isnan(low) or math.isnan(high):
+        joint = "\n" if stacked else " "
+        shown = value(metric, point, signed=signed, bare=bare)
+        return f"{shown}{joint}[dim](no interval)[/dim]"
+    return interval(metric, point, low, high, signed=signed, bare=bare, stacked=stacked)
+
+
 def header(console: Console, title: str, lines: Mapping[str, str]) -> None:
     body = "\n".join(f"[bold]{key}:[/bold] {text}" for key, text in lines.items())
     console.print(
