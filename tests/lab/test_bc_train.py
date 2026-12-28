@@ -426,7 +426,7 @@ def test_the_baseline_study_records_trains_and_is_evaluated(
     monkeypatch.chdir(workspace)
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     text = (ROOT / "configs" / "studies" / "bc_baseline.yaml").read_text()
-    document = yaml.safe_load(text.replace("libs/navigation_v1", "tiny"))
+    document = yaml.safe_load(text.replace("libs/navigation_v2", "tiny"))
     document["base"]["env"]["vector"] = "sync"
     document["base"]["algorithm"]["params"] = {"total_timesteps": 8, **SMALL}
     studies, out, runs = tmp_path / "studies", tmp_path / "demos", tmp_path / "runs"
