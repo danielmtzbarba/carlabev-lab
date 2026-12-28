@@ -1,11 +1,18 @@
 """`drl train` for a learner that learns from a dataset."""
 
 import json
+import os
 import shutil
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
+import torch
 import yaml
 
 from carlabev_lab.algorithms import ALGORITHMS
@@ -70,6 +77,7 @@ def workspace(tmp_path_factory):
         "stack2": {"env": {"frame_stack": 2}},
         "quiet": {"env": {"traffic_enabled": False}},
         "d13": {"env": {"action_profile_id": "discrete13_v1"}},
+        "long": {"algorithm": {"params": {"total_timesteps": 600}}},
         "other_reward": {"env": {"reward_profile_id": "shaping_base_v1"}},
         "c2": {"env": {"action_profile_id": "continuous_gsb_v1", "wrappers": [two_d]}},
     }
@@ -262,3 +270,123 @@ def test_drl_tune_refuses_a_learner_that_learns_from_a_dataset(workspace, monkey
     }
     with pytest.raises(ValueError, match="drl tune does not support bc"):
         check(RunSpec.model_validate(document))
+
+
+@pytest.mark.unit
+def test_evaluation_defaults_follow_the_unit_each_learner_counts_in():
+    defaults = {name: ALGORITHMS.get(name).eval_every for name in ALGORITHMS.names()}
+    assert defaults.pop("bc") == 10_000
+    assert set(defaults.values()) == {1_000_000}
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_evaluation_checkpoints_and_console_count_gradient_steps(drl_train, capsys):
+    run = drl_train("--eval-every", "8", "--checkpoint-every", "4")
+    lines = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("step")
+    ]
+    assert [int(line.split("|")[0].split()[1]) for line in lines] == [4, 8, 12]
+    assert all("grad steps/s" in line and "majority" in line for line in lines)
+    assert "nan" not in " ".join(lines)
+    evaluated = pd.read_parquet(run / "episodes" / "eval_8.parquet")
+    assert set(evaluated["checkpoint_step"]) == {8}
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_resuming_refuses_other_demonstrations(drl_train, workspace, tmp_path):
+    run = drl_train("--dataset-episodes", "2")
+    with pytest.raises(SystemExit, match="another --dataset-episodes"):
+        drl_train("--resume", "--dataset-episodes", "3")
+    other = tmp_path / "other"
+    shutil.copytree(workspace / "demos", other)
+    paths = list((other / "shards").glob("*/steps.npz"))
+    assert paths
+    for path in paths:
+        with np.load(path) as archive:
+            steps = dict(archive)
+        steps["expert_action"] = np.zeros_like(steps["expert_action"])
+        np.savez(path, **steps)
+    before = (run / "checkpoints" / "last.pt").read_bytes()
+    with pytest.raises(SystemExit, match="not the dataset this run learned from"):
+        drl_train("--resume", dataset=other)
+    assert (run / "checkpoints" / "last.pt").read_bytes() == before
+
+
+def _same(left, right) -> bool:
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _same(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list | tuple):
+        return len(left) == len(right) and all(map(_same, left, right))
+    if isinstance(left, torch.Tensor):
+        return torch.equal(left, right)
+    return bool((left == right).all()) if hasattr(left, "shape") else left == right
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_a_killed_run_resumed_equals_an_uninterrupted_one(workspace, tmp_path):
+    environment = {**os.environ, "SDL_VIDEODRIVER": "dummy", "OMP_NUM_THREADS": "2"}
+    options = [
+        *("--studies", "studies", "--seed", "10000", "--device", "cpu"),
+        *("--eval-every", "200", "--checkpoint-every", "100"),
+        *("--eval-envs", "2", "--eval-episodes", "2"),
+    ]
+
+    def start(runs, *extra):
+        command = "import sys; from carlabev_lab.cli import app; app.main(sys.argv[1:])"
+        return subprocess.Popen(
+            [
+                *(sys.executable, "-c", command, "train", "clone", "long"),
+                *(*options, "--runs", str(runs), *extra),
+            ],
+            cwd=workspace,
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    whole, killed = tmp_path / "whole", tmp_path / "killed"
+    assert start(whole, "--dataset", "demos").wait(timeout=180) == 0
+
+    process = start(killed, "--dataset", "demos")
+    run = killed / "clone" / "long" / "seed_10000"
+    deadline = time.monotonic() + 120
+    while not (run / "episodes" / "eval_200.parquet").is_file():
+        assert process.poll() is None, "finished or failed before it could be killed"
+        assert time.monotonic() < deadline, "never reached its first evaluation"
+        time.sleep(0.02)
+    os.killpg(process.pid, signal.SIGKILL)
+    assert process.wait() == -signal.SIGKILL
+    assert not (run / "checkpoints" / "final.pt").exists()
+    # The recorded dataset path is enough to resume.
+    assert start(killed, "--resume").wait(timeout=180) == 0
+
+    expected = whole / "clone" / "long" / "seed_10000"
+    final = [
+        torch.load(
+            root / "checkpoints" / "final.pt", map_location="cpu", weights_only=False
+        )
+        for root in (expected, run)
+    ]
+    assert _same(*final)
+
+    def losses(root):
+        rows = [json.loads(row) for row in (root / "metrics.jsonl").open()]
+        return [
+            (row["step"], row["loss/cross_entropy"])
+            for row in rows
+            if "loss/cross_entropy" in row
+        ]
+
+    assert losses(run) == losses(expected)
+    for name in ("eval_200", "eval_400", "eval"):
+        left, right = (
+            pd.read_parquet(root / "episodes" / f"{name}.parquet")
+            for root in (expected, run)
+        )
+        pd.testing.assert_frame_equal(left, right)

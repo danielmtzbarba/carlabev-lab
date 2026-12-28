@@ -39,7 +39,10 @@ class Algorithm(Protocol):
     """`FROM_ENVS` or `FROM_DATASET`; `drl train` builds training envs only for
     the former."""
     checkpoint_every: ClassVar[int]
-    """Default environment steps between resumable checkpoints."""
+    """Default steps between resumable checkpoints."""
+    eval_every: ClassVar[int]
+    """Default steps between evaluations (`drl train --eval-every`). Both count
+    in the learner's own steps: environment or gradient steps."""
     global_step: int
 
     def __init__(self, params: BaseModel, context: TrainContext) -> None: ...

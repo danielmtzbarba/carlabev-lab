@@ -39,7 +39,21 @@ class Logging:
         for sink in self.sinks:
             sink.log(metrics, algorithm.global_step)
         self.episodes.append(algorithm.pop_episodes())
-        if self.printer is not None:
+        if self.printer is None:
+            return
+        if "loss/cross_entropy" in metrics:  # learning from a dataset: nothing drives
+            self.printer(
+                " | ".join(
+                    [
+                        f"step {algorithm.global_step:>9,}",
+                        f"ce {metrics['loss/cross_entropy']:>7.4f}",
+                        f"acc {metrics['diagnostics/accuracy']:>5.3f}",
+                        f"majority {metrics['diagnostics/majority_accuracy']:>5.3f}",
+                        f"{metrics['speed/steps_per_second']:>6.0f} grad steps/s",
+                    ]
+                )
+            )
+        else:
             ret = metrics.get("episode/return", float("nan"))
             succ = metrics.get("episode/success_rate", float("nan"))
             sps = metrics.get("speed/steps_per_second", 0.0)

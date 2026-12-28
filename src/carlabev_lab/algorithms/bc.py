@@ -46,7 +46,8 @@ class BC:
     action_spaces = ("discrete",)
     learns_from = FROM_DATASET
     checkpoint_every = 10_000
-    """In gradient steps."""
+    eval_every = 10_000
+    """Both in gradient steps."""
 
     def __init__(self, params: Params, context: TrainContext):
         data = context.dataset

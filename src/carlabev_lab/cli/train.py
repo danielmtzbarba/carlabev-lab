@@ -152,7 +152,16 @@ def training_dataset(
             "warning: the dataset was recorded by another simulator source than "
             "the one installed, which evaluates the policy"
         )
-    return data, earlier or describe(root, data, episodes)
+    threads = torch.get_num_threads()
+    if earlier is not None:
+        if threads != saved["torch_threads"]:
+            print(
+                f"warning: resumed with {threads} torch threads, started with "
+                f"{saved['torch_threads']}: on a CPU the weights will differ from "
+                "an uninterrupted run's"
+            )
+        return data, earlier
+    return data, describe(root, data, episodes)
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
@@ -189,10 +198,15 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--checkpoint-every",
         type=int,
-        help="environment steps between checkpoints (default: the learner's); "
+        help="steps between checkpoints (default: the learner's); "
         "recorded with the run, as checkpoints restart the episodes",
     )
-    parser.add_argument("--eval-every", type=int, default=1_000_000)
+    parser.add_argument(
+        "--eval-every",
+        type=int,
+        help="steps between evaluations (default: 1,000,000 environment steps; "
+        "bc: 10,000 gradient steps)",
+    )
     parser.add_argument("--eval-episodes", type=int, help="default: from the study")
     parser.add_argument(
         "--final-eval-episodes", type=int, help="default: --eval-episodes"
@@ -243,7 +257,11 @@ def main(argv: list[str]) -> None:
             num_envs=num_envs,
             checkpoint_every=checkpoint_every,
             **({"hparams": frozen} if frozen is not None else {}),
-            **({"dataset": learned_from} if data is not None else {}),
+            **(
+                {"dataset": learned_from, "torch_threads": torch.get_num_threads()}
+                if data is not None
+                else {}
+            ),
         )
 
     periodic = default_eval_count(spec, args.eval_episodes)
@@ -257,7 +275,11 @@ def main(argv: list[str]) -> None:
         deterministic=args.deterministic,
         num_envs=num_envs,
         eval_envs=args.eval_envs,
-        eval_every=args.eval_every,
+        eval_every=(
+            args.eval_every
+            if args.eval_every is not None
+            else algorithm_class.eval_every
+        ),
         periodic_episodes=periodic,
         final_episodes=(
             args.final_eval_episodes

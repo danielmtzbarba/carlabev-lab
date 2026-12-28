@@ -78,6 +78,7 @@ class PPO:
     action_spaces = ("discrete", "continuous")
     learns_from = FROM_ENVS
     checkpoint_every = 100_000
+    eval_every = 1_000_000
 
     def __init__(self, params: Params, context: TrainContext):
         self.params = params

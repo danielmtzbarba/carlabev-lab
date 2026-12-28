@@ -83,6 +83,7 @@ class OffPolicy(ABC):
 
     Params = OffPolicyParams
     learns_from = FROM_ENVS
+    eval_every = 1_000_000
     checkpoint_every = 250_000
     """A checkpoint carries the replay (about 6.7 GiB full at 500k frames of
     7 x 128 x 128 masks, about 7 s to save): less often than PPO's."""
