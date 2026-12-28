@@ -1,11 +1,12 @@
-suite_id: navigation_v1
-version: "1"
+suite_id: navigation_v2
+version: "2"
 
 env:
   map_name: Town01
   size: 128
   fps: 60
   traffic_enabled: true
+  signals_enabled: true
 
 splits:
   train:

@@ -49,7 +49,7 @@ dev = [
 
 # Development pin until carlabev 1.0.0 is on PyPI.
 [tool.uv.sources]
-carlabev = { git = "https://github.com/danielmtzbarba/carlabev-env.git", rev = "4a9d9746dd927dafbf356cedec5cb10c43316cb0" }
+carlabev = { git = "https://github.com/danielmtzbarba/carlabev-env.git", rev = "126924c437a105ba8e5aa9d97b713e4fa5d1cef3" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

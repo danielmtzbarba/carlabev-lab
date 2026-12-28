@@ -16,8 +16,8 @@ import yaml
 STUDY = (
     Path(__file__).resolve().parents[1] / "configs/studies/action_trainer_ablation.yaml"
 )
-LIBRARY = "libs/navigation_v1.db"
-MANIFEST = "libs/navigation_v1.manifest.json"
+LIBRARY = "libs/navigation_v2.db"
+MANIFEST = "libs/navigation_v2.manifest.json"
 ACTIONS = "carlabev_lab.envs.actions"
 
 # name -> (env overrides, ppo params)
@@ -71,7 +71,7 @@ HEADER = """\
 # x reward clip/normalize x return normalisation off/on x 3 entropy schedules.
 # Decision-making runs: tuning seeds (10000-10004), trained on the library's
 # train split and evaluated on its tuning split, 999,936 steps (about 1M), curriculum off.
-# Needs libs/navigation_v1.db (drl scene build --suite navigation_v1).
+# Needs libs/navigation_v2.db (drl scene build --suite navigation_v2).
 """
 
 

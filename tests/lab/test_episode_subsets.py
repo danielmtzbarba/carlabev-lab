@@ -19,7 +19,7 @@ from carlabev_lab.data.scenes import merge_manifests
 from carlabev_lab.evaluation.episodes import episode_list
 
 ROOT = Path(__file__).resolve().parents[2]
-SUITE = load_suite(ROOT / "configs" / "suites" / "navigation_v1.yaml")
+SUITE = load_suite(ROOT / "configs" / "suites" / "navigation_v2.yaml")
 PROFILES = [profile.id for profile in SUITE.profiles]
 
 
