@@ -153,3 +153,20 @@ def autopilot_conversion(env_spec) -> Callable[[np.ndarray], np.ndarray] | None:
         f"profile {env_spec.action_profile_id!r}, which that wrapper changes. Use "
         "an experiment on one of the simulator's action profiles or on Continuous2D"
     )
+
+
+def played_controls(profile_id: str, actions: np.ndarray) -> np.ndarray:
+    """``(gas, steer, brake)`` of actions on a simulator profile or on `Continuous2D`."""
+    actions = np.asarray(actions)
+    if actions.ndim == 1:
+        return action_table(profile_id)[actions]
+    if actions.shape[1] == 2:
+        steer, acceleration = actions.T
+        gas, brake = np.maximum(acceleration, 0.0), np.maximum(-acceleration, 0.0)
+        return np.stack([gas, steer, brake], axis=-1)
+    return actions
+
+
+def action_table(profile_id: str) -> np.ndarray:
+    """The ``(gas, steer, brake)`` of each action of a discrete profile."""
+    return np.asarray(get_action_profile_spec(profile_id).discrete_actions, float)

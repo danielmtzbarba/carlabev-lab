@@ -98,6 +98,24 @@ uv run --locked drl data record off_policy_baselines dqn --out datasets/demo --e
 | `shards/NNNNN/steps.npz` | Per decision: newest frame (encoded as in the replay), `episode`, `step`, `executed_action`, `expert_action`, `beta`, `expert_action_continuous`, `expert_constraint` |
 | `shards/NNNNN/episodes.parquet` | One row per episode, in the format of `drl eval` |
 
+### Statistics
+
+```bash
+uv run --locked drl eval policy baseline_tuning dqn --policy autopilot   # optional reference
+uv run --locked drl data stats datasets/demo --out results/demo \
+    --reference runs/baseline_tuning/dqn-autopilot/seed_10000/episodes/eval.parquet
+```
+
+`drl data stats` reads a dataset without its frames and shows what follows. It also reads a recording in progress, with a warning: shards follow the library's order, so part of a recording holds only its first profiles and is not compared with `--reference`.
+
+- episodes, decisions, hours and expert success (Wilson interval) per profile and variant;
+- each autopilot constraint's share of decisions, and the share in which the expert's action also applies the brake (an active constraint often only limits the throttle);
+- the action histogram, with the share of the most common action (what always playing it would score);
+- both shares over all and over successful episodes only, as training may use either;
+- with `--reference`, expert success minus its success in that evaluation, as means over profiles with a Newcombe interval.
+
+`--out` writes `coverage.csv`, `constraints.csv`, `actions.csv` and `summary.json`.
+
 `vehicle_weighted` observations are refused, as they are not binary. Observations are rebuilt exactly with `core.frames.FrameCodec` and `stack_rows`.
 
 ## Metrics

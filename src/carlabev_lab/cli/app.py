@@ -67,7 +67,9 @@ COMMANDS: dict[str, Command] = {
         3,
         "carlabev_lab.cli.data:record",
     ),
-    "data stats": Command("Summarise a recorded dataset", 3),
+    "data stats": Command(
+        "Summarise a recorded dataset", 3, "carlabev_lab.cli.data_stats:stats"
+    ),
     "tune run": Command(
         "Search hyperparameters on tuning seeds and scenes",
         3,
