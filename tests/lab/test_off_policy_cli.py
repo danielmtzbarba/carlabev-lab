@@ -33,6 +33,7 @@ def test_every_learner_is_registered_with_the_action_spaces_it_supports():
     assert {
         name: ALGORITHMS.get(name).action_spaces for name in ALGORITHMS.names()
     } == {
+        "bc": ("discrete",),
         "dqn": ("discrete",),
         "ppo": ("discrete", "continuous"),
         "sac": ("continuous",),

@@ -118,6 +118,18 @@ uv run --locked drl data stats datasets/demo --out results/demo \
 
 `vehicle_weighted` observations are refused, as they are not binary. Observations are rebuilt exactly with `core.frames.FrameCodec` and `stack_rows`.
 
+## Behaviour cloning
+
+The `bc` learner fits PPO's actor-critic to the expert's actions in a demonstration dataset, by cross-entropy. Its checkpoints are PPO checkpoints to `load_policy` and `drl eval`.
+
+- It learns from the **successful** episodes only (route completed with no infraction). All episodes stay recorded.
+- It is for discrete action spaces and trains the encoder and actor. The critic keeps its initial weights.
+- `total_timesteps` counts gradient steps, not environment steps, and has no default. Batches are drawn uniformly over decisions, with replacement; classes are not reweighted.
+- A seed sets the initial weights and the batches. On a CPU with the same number of threads, the same seed and dataset give identical weights, and a resumed learner matches an uninterrupted one. Resuming on another dataset is refused.
+- Judge its accuracy against `diagnostics/majority_accuracy`, what always playing the most common action scores.
+
+`drl train` cannot run it yet: it does not take a dataset.
+
 ## Metrics
 
 The lab reports what the simulator reports: every value comes from the simulator's episode metrics (`episode_info["metrics"]`, schema 1), and the lab only combines them.

@@ -8,6 +8,7 @@ batch exactly as the simulator gave them.
 Which episodes to learn from is the caller's choice: there is no default.
 """
 
+import hashlib
 import json
 import zipfile
 import zlib
@@ -203,6 +204,7 @@ class Demonstrations:
         self.steps = {name: values[keep] for name, values in recorded.steps.items()}
         self.episode_start = np.arange(len(self)) - self.steps["step"]
         self.frames = self._load(recorded.shards, keep)
+        self.fingerprint = self._fingerprint()
 
     def _load(self, shards: list[tuple[Path, int]], keep: np.ndarray) -> np.ndarray:
         # Filled shard by shard, so the peak is one shard above the final size.
@@ -229,6 +231,29 @@ class Demonstrations:
             frames[done : done + count] = stored[chosen]
             done += count
         return frames
+
+    def _fingerprint(self) -> str:
+        """Identifies what is learned from: the recording, the chosen episodes
+        and their labels. A resumed learner checks it."""
+        digest = hashlib.sha256(json.dumps(self.settings, sort_keys=True).encode())
+        digest.update(self.positions.tobytes())
+        digest.update(self.steps["expert_action"].tobytes())
+        return digest.hexdigest()
+
+    @property
+    def action_space(self) -> gym.Space:
+        """The action space the expert drove in, as a learner needs it."""
+        space = self.settings["action_space"]
+        if space["kind"] == "discrete":
+            return gym.spaces.Discrete(space["size"])
+        # (gas, steer, brake), or (steer, acceleration) on Continuous2D.
+        low = [0.0, -1.0, 0.0] if space["size"] == 3 else [-1.0, -1.0]
+        return gym.spaces.Box(np.float32(low), np.ones(space["size"], np.float32))
+
+    @property
+    def expert_actions(self) -> np.ndarray:
+        """The label of every decision in memory."""
+        return self.steps["expert_action"]
 
     def __len__(self) -> int:
         """Decisions in memory."""
