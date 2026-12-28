@@ -3,6 +3,7 @@
 # `mkdir -p logs` (Slurm does not create it), e.g.
 #   STUDY=navigation_difficulty EXPERIMENTS="exp_1 exp_2 exp_3 exp_4" \
 #   SEEDS="2 3 5 7 11 13 17 19 23 29" sbatch --array=0-39 infra/slurm/train_array.sh
+# A learner that learns from demonstrations (bc) also needs DATASET=DIR.
 # Resubmitting a task resumes it from its last checkpoint.
 #SBATCH --job-name=carlabev_train
 #SBATCH --output=logs/train_%A_%a.out
@@ -44,6 +45,9 @@ fi
 extra=()
 if [[ -n "${FINAL_EVAL_EPISODES:-}" ]]; then
     extra+=(--final-eval-episodes "${FINAL_EVAL_EPISODES}")
+fi
+if [[ -n "${DATASET:-}" ]]; then
+    extra+=(--dataset "${DATASET}")
 fi
 
 # shellcheck disable=SC2086

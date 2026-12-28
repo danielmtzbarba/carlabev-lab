@@ -128,7 +128,21 @@ The `bc` learner fits PPO's actor-critic to the expert's actions in a demonstrat
 - A seed sets the initial weights and the batches. On a CPU with the same number of threads, the same seed and dataset give identical weights, and a resumed learner matches an uninterrupted one. Resuming on another dataset is refused.
 - Judge its accuracy against `diagnostics/majority_accuracy`, what always playing the most common action scores.
 
-`drl train` cannot run it yet: it does not take a dataset.
+```bash
+uv run --locked drl data record bc_baseline pilot --out datasets/pilot
+uv run --locked drl train bc_baseline pilot --seed 10000 --dataset datasets/pilot
+uv run --locked drl train bc_baseline pilot --seed 10000 --resume
+uv run --locked drl eval runs/bc_baseline/pilot/seed_10000 --episodes 52 --name check
+```
+
+- `bc_baseline` holds proof-of-concept placeholders: neither the dataset nor `total_timesteps` is fixed. Use `pilot` (tuning seeds, tuning split) for proofs of concept and to choose them. `bc` (training seeds) is evaluated on the eval split: it trains the same number of steps, its final checkpoint is the one reported, and nothing is chosen on it.
+- `drl train` builds no training envs for `bc`, so `--num-envs` has no effect. Evaluation is the same as for the other learners. PPO, DQN, SAC and SAC-Discrete refuse `--dataset`.
+- A dataset is refused, before the run is created, if its observations, actions, simulator settings or wrappers differ from the experiment's (reward, episode length, display and metric settings may differ), if it is unfinished, or if it holds a scene of a tuning or eval split the experiment is evaluated on.
+- `--dataset-episodes N` learns from N successful episodes spread over the profiles. Smaller sets are nested in larger ones, for choosing the dataset's size.
+- `config.yaml` records the dataset's path, hashes, counts and simulator. `--resume` needs the same demonstrations: give `--dataset` again only if the folder moved.
+- `--eval-every` and `--checkpoint-every` count gradient steps here, 10,000 each by default.
+- `drl tune` does not support `bc`.
+- On Slurm, add `DATASET=DIR` to `infra/slurm/train_array.sh`.
 
 ## Metrics
 

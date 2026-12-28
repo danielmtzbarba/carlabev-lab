@@ -390,3 +390,58 @@ def test_a_killed_run_resumed_equals_an_uninterrupted_one(workspace, tmp_path):
             for root in (expected, run)
         )
         pd.testing.assert_frame_equal(left, right)
+
+
+@pytest.mark.unit
+def test_the_baseline_study_keeps_the_pilot_off_the_eval_split():
+    study = load_studies(ROOT / "configs" / "studies")["bc_baseline"]
+    off_policy = load_studies(ROOT / "configs" / "studies")["off_policy_baselines"]
+    pilot, claims = study["pilot"], study["bc"]
+    assert (pilot.seed_namespace, claims.seed_namespace) == ("tuning", "train")
+    splits = [
+        [ref.params["split"] for ref in spec.eval.protocols] for spec in (pilot, claims)
+    ]
+    assert splits == [["tuning"], ["eval"]]
+    # The pilot's step count, and the scenes and observations of the agents
+    # behaviour cloning is compared with.
+    assert pilot.algorithm == claims.algorithm
+    assert pilot.env == claims.env == off_policy["dqn"].env
+    assert pilot.train == claims.train == off_policy["dqn"].train
+    check(pilot)
+    check(claims)
+
+
+@pytest.mark.integration
+@pytest.mark.envdep
+def test_the_baseline_study_records_trains_and_is_evaluated(
+    workspace, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    text = (ROOT / "configs" / "studies" / "bc_baseline.yaml").read_text()
+    document = yaml.safe_load(text.replace("libs/navigation_v1", "tiny"))
+    document["base"]["env"]["vector"] = "sync"
+    document["base"]["algorithm"]["params"] = {"total_timesteps": 8, **SMALL}
+    studies, out, runs = tmp_path / "studies", tmp_path / "demos", tmp_path / "runs"
+    studies.mkdir()
+    (studies / "bc_baseline.yaml").write_text(yaml.safe_dump(document))
+
+    experiment = ("bc_baseline", "pilot", "--studies", str(studies))
+    app.main(
+        [
+            *("data", "record", *experiment, "--out", str(out)),
+            *("--num-envs", "3", "--quiet"),
+        ]
+    )
+    train.main(
+        [
+            *(*experiment, "--seed", "10000", "--dataset", str(out)),
+            *("--runs", str(runs), "--device", "cpu"),
+            *("--eval-envs", "2", "--eval-episodes", "2"),
+        ]
+    )
+    run = runs / "bc_baseline" / "pilot" / "seed_10000"
+    app.main(["eval", str(run), "--episodes", "2", "--name", "check", "--quiet"])
+    for name in ("eval", "check"):
+        rows = pd.read_parquet(run / "episodes" / f"{name}.parquet")
+        assert set(rows["split"]) == {"tuning"} and len(rows) == 2

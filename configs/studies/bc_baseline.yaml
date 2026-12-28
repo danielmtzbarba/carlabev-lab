@@ -1,0 +1,64 @@
+# Behaviour-cloning baseline on the 30-action profile: PPO's encoder and actor
+# fitted to the rule-based expert's successful episodes. Same environment,
+# scenes and reward as the off-policy baselines.
+#
+# PROOF-OF-CONCEPT PLACEHOLDERS. The dataset's size and scenes are not fixed,
+# and total_timesteps (gradient steps) only serves to exercise the pipeline.
+# Fix both with runs of `pilot` before any run of `bc`.
+#
+# pilot: tuning seeds (10000+), evaluated on the tuning split. Use it for every
+#        proof of concept and to choose the dataset size and the step count.
+# bc:    training seeds, evaluated on the eval split, which nothing may be
+#        chosen on. It trains exactly the pilot's step count (both take it from
+#        the base) and its final checkpoint is the one reported. Its seeds vary
+#        the initial weights and the batch order on one dataset.
+#
+#   drl data record bc_baseline pilot --out DIR
+#   drl train bc_baseline pilot --seed 10000 --dataset DIR
+# Needs libs/navigation_v1.db (drl scene build --suite navigation_v1).
+study_id: bc_baseline
+base:
+  env:
+    action_profile_id: discrete30_v1
+    reward_profile_id: carl_base_v1
+    obs_mode: bev_semantic
+    semantic_mask_ch: 7-class
+    temporal_fusion_mode: stack
+    fov_masked: false
+    ego_anchor: [0.5, 0.5]
+    traffic_enabled: true
+    scene_library:
+      enabled: true
+      path: libs/navigation_v1.db
+      read_only: true
+      require_hit: true
+  algorithm:
+    name: bc
+    params:
+      total_timesteps: 20000  # PoC placeholder (gradient steps), not a budget
+  train:                      # the scenes drl data record drives
+    name: library
+    params:
+      manifest: libs/navigation_v1.manifest.json
+      split: train
+      order: shuffled
+  eval:
+    protocols:
+    - name: library
+      params:
+        manifest: libs/navigation_v1.manifest.json
+        split: eval
+        order: sequential
+    policy_mode: deterministic
+  tags: [imitation, navigation]
+experiments:
+  bc: {}
+  pilot:
+    seed_namespace: tuning
+    eval:
+      protocols:
+      - name: library
+        params:
+          manifest: libs/navigation_v1.manifest.json
+          split: tuning
+          order: sequential

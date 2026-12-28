@@ -244,15 +244,20 @@ def test_ppo_and_off_policy_train_exactly_the_same_valid_budget():
 @pytest.mark.unit
 @pytest.mark.parametrize("num_envs", [1, 2, 7, 14])
 def test_default_and_study_budgets_are_exact_for_every_learner(num_envs):
+    from carlabev_lab.algorithms import ALGORITHMS
     from carlabev_lab.algorithms.ppo import PPO
     from carlabev_lab.cli.train import check_budget
     from carlabev_lab.config.loader import load_studies
+    from carlabev_lab.core.algorithm import FROM_DATASET
 
     check_budget(PPO, PPO.Params(), num_envs)
     check_budget(Probe, OffPolicyParams(), num_envs)
     assert PPO.Params().total_timesteps == OffPolicyParams().total_timesteps
     for experiments in load_studies(ROOT / "configs" / "studies").values():
         for spec in experiments.values():
+            learner = ALGORITHMS.get(spec.algorithm.name)
+            if learner.learns_from == FROM_DATASET:  # gradient steps: none to share
+                continue
             check_budget(
                 PPO, PPO.Params.model_validate(spec.algorithm.params), num_envs
             )
