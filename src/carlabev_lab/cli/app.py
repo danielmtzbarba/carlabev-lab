@@ -97,17 +97,19 @@ def resolve(argv: list[str]) -> tuple[str, list[str]]:
     raise SystemExit(f"Unknown command: {' '.join(argv)}\n\n{usage()}")
 
 
-def main(argv: list[str] | None = None) -> object:
+def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     if not args or args[0] in {"-h", "--help"}:
         print(usage())
-        return None
+        return
     name, rest = resolve(args)
     command = COMMANDS[name]
     if command.target is None:
         raise SystemExit(f"drl {name}: not implemented yet (phase {command.phase})")
     module, function = command.target.split(":")
-    return getattr(importlib.import_module(module), function)(rest)
+    # The installed script passes main's result to sys.exit, which takes any
+    # object for a failure: what commands return is only for Python callers.
+    getattr(importlib.import_module(module), function)(rest)
 
 
 if __name__ == "__main__":
