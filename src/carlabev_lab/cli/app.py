@@ -34,6 +34,11 @@ COMMANDS: dict[str, Command] = {
         2,
         "carlabev_lab.cli.evaluate:main",
     ),
+    "eval policy": Command(
+        "Evaluate a policy without a checkpoint (autopilot)",
+        2,
+        "carlabev_lab.cli.evaluate:policy",
+    ),
     "report aggregate": Command(
         "Statistics across seeds from episode files (own or external)",
         2,

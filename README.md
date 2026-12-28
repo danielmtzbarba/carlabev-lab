@@ -48,6 +48,7 @@ uv run --locked drl report tables --runs runs --name eval
 - On CPU a resumed run reproduces an uninterrupted one exactly; this is not yet checked on GPU. Saving a checkpoint ends the episodes in progress, so the checkpoint interval is part of the run: it defaults to the learner's (PPO every 100,000 steps, off-policy learners every 250,000), is recorded in the run's `config.yaml`, and `--resume` keeps it (a different `--checkpoint-every` is refused).
 - Training seeds are 0 to 9999. Evaluation uses a fixed episode list that does not depend on the training seed or the number of environments.
 - An episode count smaller than a library split is spread evenly over its profiles (use a multiple of their number for equal weights); each episode is the one the full evaluation plays.
+- `drl eval policy STUDY EXPERIMENT --policy autopilot` evaluates a policy that has no checkpoint (see [Rule-based baseline](#rule-based-baseline)).
 - `drl eval --suite STUDY/EXPERIMENT` evaluates a policy on the episodes of another experiment.
 - `drl report aggregate` writes, per group (`study/experiment`) and metric, the mean ± std across seeds and the interquartile mean (IQM) with a 95% stratified bootstrap interval to `results/summary.csv`. `--task-key` sets the strata (default `suite,family,profile,variant`), `--metrics` selects metrics, `--reps` and `--seed` set the bootstrap. `--compare A B` adds the probability that A is better than B on every selected metric (`results/summary_compare.csv`); for metrics where lower is better it is computed on negated scores, so it always reads "A is better". Both groups must have results on the same strata.
 - `drl report tables` writes one row per family and trigger mode with an unweighted family mean (`results/tables/families.csv`) and, for families evaluated in both trigger modes, reactive minus non-reactive differences paired by training seed with a 95% interval (`results/tables/variants.csv`). A group that cannot be paired is skipped with a warning.
@@ -55,6 +56,21 @@ uv run --locked drl report tables --runs runs --name eval
 - Episodes whose route has no length are kept in the episode file with `invalid_reason` set, left out of every metric, and counted (`invalid_episodes`). `drl scene verify` and `freeze` reject such scenes.
 
 `infra/slurm/train_array.sh` submits experiments and seeds as a job array.
+
+## Rule-based baseline
+
+The simulator's autopilot reads simulator state, so it is a reference, not an upper bound on what a learned policy can reach.
+
+```bash
+uv run --locked drl eval policy off_policy_baselines dqn --policy autopilot   # 30 actions
+uv run --locked drl eval policy off_policy_baselines sac --policy autopilot   # 2D continuous
+uv run --locked drl eval policy navigation exp_1 --policy autopilot --suite high_risk/exp_1 --name high_risk
+```
+
+- The experiment supplies the scenes, observations and action space; no model is loaded.
+- The autopilot runs in each of the simulator's action profiles and, converted exactly, on `Continuous2D`. Other action wrappers, such as `DiscreteSubset`, are refused because the simulator does not know those action spaces.
+- Results go to `runs/<study>/<experiment>-autopilot/seed_<seed>/episodes/<name>.parquet` in the format of `drl eval`. The seed is the first of the study's namespace and only names the run. Evaluating again with another `--name` adds a file to the same run.
+- `--suite`, `--library`, `--episodes`, `--num-envs`, `--vector`, `--format` and `--quiet` work as for `drl eval`.
 
 ## Metrics
 
