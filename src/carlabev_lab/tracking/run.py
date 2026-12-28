@@ -1,3 +1,6 @@
+import os
+import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,8 +40,21 @@ class RunDirectory:
         return (self.checkpoints / "final.pt").is_file()
 
     def create(self, spec: RunSpec, seed: int, *, repo: Path, **settings) -> None:
-        """Refuses to reuse a directory, so a run is never overwritten."""
-        self.root.mkdir(parents=True, exist_ok=False)
+        """Refuses to reuse a directory, so a run is never overwritten. The
+        directory appears complete or not at all, so a run that exists resumes."""
+        if self.root.exists():
+            raise FileExistsError(f"{self.root} already exists")
+        # Hidden, so no report or glob takes it for a run.
+        unique = f".{self.root.name}.{uuid.uuid4().hex}.creating"
+        staged = type(self)(self.root.with_name(unique))
+        staged.root.mkdir(parents=True)
+        try:
+            staged._write(spec, seed, repo=repo, settings=settings)
+            os.rename(staged.root, self.root)  # fails on a run created meanwhile
+        finally:
+            shutil.rmtree(staged.root, ignore_errors=True)
+
+    def _write(self, spec: RunSpec, seed: int, *, repo: Path, settings: dict) -> None:
         self.checkpoints.mkdir()
         self.episodes.mkdir()
         payload = {"seed": seed, **settings, "spec": spec.model_dump(mode="json")}

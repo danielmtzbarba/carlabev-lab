@@ -230,6 +230,8 @@ def main(argv: list[str]) -> None:
     saved = None
 
     if args.resume:
+        if not run.config.is_file():
+            raise SystemExit(f"No run to resume at {run.root}")
         saved = yaml.safe_load(run.config.read_text())
         spec, num_envs = RunSpec.model_validate(saved["spec"]), saved["num_envs"]
         recorded = (saved.get("hparams") or {}).get("sha256")
@@ -240,6 +242,11 @@ def main(argv: list[str]) -> None:
             )
     elif args.set and not args.name:
         raise SystemExit("--set changes the experiment: give the run a --name")
+    elif run.root.exists():
+        raise SystemExit(
+            f"{run.root} already exists: continue it with --resume, or give "
+            "another --name"
+        )
 
     device = pick_device(args.device)
     algorithm_class = ALGORITHMS.get(spec.algorithm.name)
@@ -354,10 +361,14 @@ def run_training(
         if resume:
             # Loaded to the CPU: a replay memory of several GiB must not pass
             # through the GPU; `restore` puts each network on its device.
-            state = torch.load(
-                run.checkpoints / "last.pt", map_location="cpu", weights_only=False
-            )
-            algorithm.restore(state)
+            last = run.checkpoints / "last.pt"
+            if last.is_file():
+                state = torch.load(last, map_location="cpu", weights_only=False)
+                algorithm.restore(state)
+            else:
+                # Stopped before its first checkpoint: the same seed and saved
+                # configuration give the run it would have been.
+                print(f"{run.root} has no checkpoint yet: starting again from step 0")
             episodes.truncate(algorithm.global_step)
             metrics_sink.truncate(algorithm.global_step)
             write_provenance(
